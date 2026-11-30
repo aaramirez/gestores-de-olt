@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tareas idempotentes · Gestores de OLT: el software que administra la red de fibra · Gestores de OLT: el software que administra la red de fibra</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se diseña y se construye el software que administra muchas OLT de varias marcas: la arquitectura, las formas de hablar con cada equipo (consola, SNMP, NETCONF/YANG y APIs), los traductores por marca, el modelo de datos, el autodescubrimiento de ONT, las plantillas de planes, las tareas idempotentes, la reconciliación, la API hacia los demás sistemas, la seguridad, la escala y las pruebas, con Python.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="tareas-idempotentes">
+<header class="topbar"><a class="brand" href="index.html"><b>Gestores</b> de OLT</a><span class="eyebrow">Curso visual e interactivo · Telco</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 10 DE 16</span><h1>Tareas idempotentes, transacciones y vuelta atrás</h1><p class="lede">Una conexión que se corta a la mitad de un alta deja la pregunta más incómoda del gestor: ¿la OLT recibió el comando o no? Este capítulo muestra cómo escribir cada tarea para que repetirla no rompa nada, cómo la cola reintenta sin martillar a la OLT y cómo se deshace lo hecho cuando la OLT no sabe deshacer.</p></header>
+<section><div class="prose"><p>Martes, 10:41. El trabajador del gestor toma el alta de una casa nueva de Las Acacias y le escribe a la <code>OLT-NORTE-1</code> el comando para autorizar la ONT. La OLT lo recibe, lo ejecuta y empieza a contestar. En ese instante, un equipo de la red de gestión se reinicia y la conexión SSH se corta. El trabajador nunca ve la respuesta.</p><p>¿Qué hace ahora? Si supone que el comando no llegó y lo repite, la OLT contesta con un error: «la ONT ya existe». Si supone que llegó y sigue adelante, puede estar equivocado: quizá la conexión se cortó antes. Valentina lo dice en la reunión del equipo con una frase que queda escrita en el tablero: <b>«En una red, "no recibí la respuesta" no quiere decir "no pasó"»</b>.</p><p>Este capítulo trata de cómo se escribe un gestor que convive con esa duda. La respuesta tiene cuatro piezas: tareas que se pueden repetir sin daño, una cola que reintenta con calma, una sola tarea a la vez por OLT y una forma de deshacer lo que quedó a medias.</p></div></section>
+<section><h2>El interruptor y el timbre</h2><div class="analogia"><b>Imagínalo así</b><p>Junto a la puerta de una casa hay dos botones. Uno es el <b>interruptor</b> de la luz del pasillo, de los que tienen una posición «encendido» y otra «apagado»: si lo pones en «encendido» una vez, la luz se enciende; si lo vuelves a empujar hacia «encendido», no pasa nada, porque ya estaba. El otro es el <b>timbre</b>: cada vez que lo aprietas, suena. Apretarlo dos veces no es lo mismo que apretarlo una; la segunda vez molestas al vecino. Una tarea de un gestor tiene que ser como el interruptor: decir «que quede encendido», no «suena otra vez».</p></div><div class="prose"><p>En matemática y en informática esa propiedad tiene nombre: <b>idempotencia</b> (<i>idempotence</i>). Una operación es <b>idempotente</b> si hacerla una vez o hacerla muchas deja el mismo resultado. Poner la luz en «encendido» es idempotente; tocar el timbre no. En el mundo de las API web, el mismo concepto aparece en la norma de HTTP: un <code>PUT</code> que dice «este recurso queda así» es idempotente; un <code>POST</code> que dice «agrega uno más» no lo es.</p></div></section>
+<section><h2>Idempotencia: «que la ONT quede así» en lugar de «agrega esto»</h2><div class="prose"><p>La forma ingenua de escribir un alta es una lista de órdenes: «autoriza esta ONT, crea su puerto de servicio, aplícale el plan». Funciona la primera vez. La segunda vez, la OLT contesta con errores, o peor, crea un segundo puerto de servicio para la misma casa. Es el timbre.</p><p>La forma idempotente cambia la pregunta. En lugar de «¿qué comandos mando?», la tarea pregunta «¿cómo tiene que quedar la ONT?» y sigue tres pasos que ya aparecieron al asegurar un perfil en el capítulo 9:</p><ol class="steps"><li><span><b>Leer</b> el estado actual en la OLT.</span></li><li><span><b>Comparar</b> con el estado deseado.</span></li><li><span><b>Hacer solo lo que falta</b>, y después volver a leer para comprobar.</span></li></ol><p>En el esqueleto del gestor, con la interfaz común del capítulo 6 (<code>listar_ont</code>, <code>autorizar</code>, <code>aplicar_plan</code>), el alta idempotente queda así (es el corazón de <code>soluciones/cap10/alta_idempotente.py</code>, sin la parte del inventario):</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">def alta(driver, puerto, numero, serie, plan, descripcion=""):</span>
+<span class="ln">    """Deja la ONT `serie` en `puerto` con el número `numero`, el plan y la descripción.</span>
+<span class="ln">    Se puede correr cuantas veces haga falta: el resultado es el mismo."""</span>
+<span class="ln">    posicion = f"{puerto}/{numero}"</span>
+<span class="ln">    mia = next((o for o in driver.listar_ont(puerto) if o["serie"] == serie), None)</span>
+<span class="ln">    if mia is None:</span>
+<span class="ln">        driver.autorizar(puerto, numero, serie, plan, descripcion)   # falta todo</span>
+<span class="ln">    elif mia["numero"] != numero:                                     # conflicto: lo decide una persona</span>
+<span class="ln">        raise ErrorOLT(f"{serie} ya está en {mia['posicion']} y el inventario la espera en {posicion}")</span>
+<span class="ln">    else:                                                             # ya existe: solo lo que difiere</span>
+<span class="ln">        if mia["plan"] != plan:</span>
+<span class="ln">            driver.aplicar_plan(posicion, plan)</span>
+<span class="ln">        if mia["descripcion"] != descripcion:</span>
+<span class="ln">            driver.cambiar_descripcion(posicion, descripcion)</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Fíjate en el caso del medio. Si la ONT ya existe, pero con <b>otro número</b>, la tarea no la borra ni la mueve por su cuenta: levanta un <b>conflicto</b> (un <code>ErrorOLT</code>, que la cola no reintenta) y se detiene. La verificación no hace falta escribirla aquí: cada método del <i>driver</i> ya lee después de escribir. Idempotente no quiere decir «forzar a toda costa»; quiere decir «llegar al estado pedido o explicar por qué no se puede». Esa diferencia es la que separa un gestor confiable de uno que, ante la duda, pisa la configuración de otro cliente.</p></div><figure class="fig fig-comparacion" id="10-diagrama-1"><div class="lienzo"><svg viewBox="0 0 960 470" style="min-width:740px" role="img" aria-label="El timbre y el interruptor, en la OLT. Dos columnas con tres corridas de la misma alta. A la izquierda, el alta como lista de órdenes: la primera corrida autoriza la ONT y se corta antes de crear el servicio; la segunda recibe la ONT ya existe y se detiene con error; la tercera, igual. Resultado: un error y una ONT a medias. A la derecha, el alta idempotente: la primera corrida lee, ve que falta todo y lo hace hasta que se corta; la segunda lee, ve que falta solo el servicio y lo crea; la tercera lee, ve que todo está y no envía nada. Resultado: la misma ONT completa.">
+  
+  <rect x="16" y="14" width="452" height="440" rx="12" class="caja"/>
+  <rect x="492" y="14" width="452" height="440" rx="12" class="caja"/>
+  <text x="36" y="44" class="t t-b">El timbre: una lista de órdenes</text>
+  <text x="36" y="62" class="t t-s t-m">«autoriza, crea el servicio, aplica el plan»</text>
+  <text x="512" y="44" class="t t-b">El interruptor: el estado final</text>
+  <text x="512" y="62" class="t t-s t-m">«que la ONT quede así»: leer, comparar, hacer lo que falta</text>
+
+  
+  <g>
+    <text x="36" y="100" class="t t-xs t-b t-m">CORRIDA 1</text>
+    <rect x="36" y="108" width="412" height="62" rx="8" class="c-red"/>
+    <text x="50" y="130" class="t t-s t-mono">ont add 0/5/3 9 … ✓</text>
+    <text x="50" y="150" class="t t-s">servicio de Internet: <tspan class="k-apl t-b">la conexión se corta</tspan></text>
+
+    <text x="36" y="196" class="t t-xs t-b t-m">CORRIDA 2 (REINTENTO)</text>
+    <rect x="36" y="204" width="412" height="62" rx="8" class="c-apl"/>
+    <text x="50" y="226" class="t t-s t-mono">ont add 0/5/3 9 … ✗</text>
+    <text x="50" y="246" class="t t-s">«la ONT ya existe»: el trabajo se detiene</text>
+
+    <text x="36" y="292" class="t t-xs t-b t-m">CORRIDA 3</text>
+    <rect x="36" y="300" width="412" height="62" rx="8" class="c-apl"/>
+    <text x="50" y="322" class="t t-s t-mono">ont add 0/5/3 9 … ✗</text>
+    <text x="50" y="342" class="t t-s">el mismo error, otra vez</text>
+
+    <rect x="36" y="380" width="412" height="56" rx="8" class="d-sis"/>
+    <text x="50" y="402" class="t t-b">Resultado: trabajo muerto</text>
+    <text x="50" y="422" class="t t-s">ONT autorizada sin servicio: el cliente no navega</text>
+  </g>
+
+  
+  <g>
+    <text x="512" y="100" class="t t-xs t-b t-m">CORRIDA 1</text>
+    <rect x="512" y="108" width="412" height="62" rx="8" class="c-red"/>
+    <text x="526" y="130" class="t t-s">lee: falta todo → <tspan class="t-mono">ont add</tspan> ✓</text>
+    <text x="526" y="150" class="t t-s">servicio de Internet: <tspan class="k-apl t-b">la conexión se corta</tspan></text>
+
+    <text x="512" y="196" class="t t-xs t-b t-m">CORRIDA 2 (REINTENTO)</text>
+    <rect x="512" y="204" width="412" height="62" rx="8" class="c-red"/>
+    <text x="526" y="226" class="t t-s">lee: la ONT está, falta el servicio</text>
+    <text x="526" y="246" class="t t-s">crea solo el servicio ✓ · verifica ✓</text>
+
+    <text x="512" y="292" class="t t-xs t-b t-m">CORRIDA 3</text>
+    <rect x="512" y="300" width="412" height="62" rx="8" class="c-enl"/>
+    <text x="526" y="322" class="t t-s">lee: todo está como se pidió</text>
+    <text x="526" y="342" class="t t-s">no envía nada · verifica ✓</text>
+
+    <rect x="512" y="380" width="412" height="56" rx="8" class="c-enl"/>
+    <text x="526" y="402" class="t t-b">Resultado: trabajo hecho</text>
+    <text x="526" y="422" class="t t-s">la misma ONT completa, corra una vez o tres</text>
+  </g>
+</svg></div><figcaption><b>El timbre y el interruptor, en la OLT.</b> Dos columnas, cada una con tres corridas de la misma alta, de arriba abajo, y la conexión que se corta en la primera. A la izquierda, el alta como lista de órdenes: la primera corrida autoriza la ONT y se corta antes de crear el servicio; la segunda repite <code>ont add</code>, recibe «la ONT ya existe» y se detiene; la tercera, igual. A la derecha, el alta idempotente: la primera corrida lee, ve que falta todo y avanza hasta el corte; la segunda lee, ve que solo falta el servicio y lo crea; la tercera lee, ve que todo está y no envía nada. Abajo, el resultado: a la izquierda, un trabajo muerto y una ONT a medias; a la derecha, la misma ONT completa.</figcaption></figure><div class="prose"><p>Escribir tareas así tiene un costo: cada tarea <b>lee antes de escribir</b>, y leer un puerto de la OLT cuesta tiempo. Para un alta, una lectura de más es despreciable frente a una visita técnica por una ONT a medias. Para una tarea que se repite en miles de ONT, como un cambio de plantilla del capítulo 9, conviene leer un puerto entero una vez y comparar todas sus ONT en memoria.</p></div></section>
+<section><h2>La cola de trabajos: estados, reintentos y trabajos que mueren</h2><div class="prose"><p>Ninguna pieza del gestor le habla a la OLT directo desde la pantalla o desde la API: pone un <b>trabajo</b> (<i>job</i>) en la <b>cola</b> (<i>queue</i>), y un <b>trabajador</b> (<i>worker</i>) lo toma cuando puede. El capítulo 2 explicó por qué; aquí importa qué le pasa a un trabajo en su vida. En el esqueleto del curso la cola vive en <code>gestor/cola.py</code>, sobre una tabla de SQLite, y el trabajador en <code>gestor/trabajador.py</code>.</p><p>Cada trabajo está siempre en uno de cinco estados (en <code>gestor/cola.py</code>, «en curso» se llama <code>en_proceso</code>, y «reintentar» es un trabajo <code>pendiente</code> cuyo próximo intento está en el futuro):</p><ul><li><b>pendiente</b>: espera turno;</li><li><b>en curso</b>: un trabajador lo tomó y lo está ejecutando;</li><li><b>hecho</b>: terminó y la verificación salió bien;</li><li><b>reintentar</b>: falló por algo pasajero (un corte, un tiempo de espera vencido) y volverá a la fila después de una espera;</li><li><b>muerto</b> (<i>dead letter</i>): falló demasiadas veces, o falló por algo que reintentar no arregla (un conflicto, un plan que no existe). Queda guardado, con su historia, para que una persona lo mire.</li></ul></div><figure class="fig fig-esquema" id="10-diagrama-2"><div class="lienzo"><svg viewBox="0 0 960 400" style="min-width:740px" role="img" aria-label="La vida de un trabajo en la cola. Cinco estados: pendiente, en curso, hecho, reintentar y muerto. De pendiente a en curso cuando un trabajador lo toma. De en curso a hecho cuando termina y verifica. De en curso a reintentar con una falla pasajera; de reintentar vuelve a pendiente después de una espera que se duplica en cada intento, 2, 4, 8 y 16 segundos con algo de azar. De en curso a muerto cuando se acaban los intentos o la falla es permanente. Una flecha punteada de muerto a pendiente que solo recorre una persona.">
+  <defs>
+    <marker id="g10b-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="fl-muted"/></marker>
+    <marker id="g10b-fl-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-enl)"/></marker>
+    <marker id="g10b-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="g10b-fl-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-fis)"/></marker>
+  </defs>
+  
+  <rect x="30" y="150" width="150" height="64" rx="32" class="caja"/>
+  <text x="105" y="180" text-anchor="middle" class="t t-b">pendiente</text>
+  <text x="105" y="198" text-anchor="middle" class="t t-s t-m">espera turno</text>
+
+  <rect x="330" y="150" width="160" height="64" rx="32" class="c-red"/>
+  <text x="410" y="180" text-anchor="middle" class="t t-b">en curso</text>
+  <text x="410" y="198" text-anchor="middle" class="t t-s">tiene la OLT</text>
+
+  <rect x="680" y="40" width="160" height="64" rx="32" class="c-enl"/>
+  <text x="760" y="70" text-anchor="middle" class="t t-b">hecho</text>
+  <text x="760" y="88" text-anchor="middle" class="t t-s">verificado</text>
+
+  <rect x="330" y="300" width="160" height="64" rx="32" class="c-fis"/>
+  <text x="410" y="330" text-anchor="middle" class="t t-b">reintentar</text>
+  <text x="410" y="348" text-anchor="middle" class="t t-s">espera 2ⁿ s + azar</text>
+
+  <rect x="680" y="260" width="160" height="64" rx="32" class="c-apl"/>
+  <text x="760" y="290" text-anchor="middle" class="t t-b">muerto</text>
+  <text x="760" y="308" text-anchor="middle" class="t t-s">lo mira una persona</text>
+
+  
+  <line x1="180" y1="182" x2="326" y2="182" class="ln" style="stroke-width:2" marker-end="url(#g10b-fl)"/>
+  <text x="253" y="172" text-anchor="middle" class="t t-s">un trabajador lo toma</text>
+
+  <path d="M490 165 L676 80" class="ln s-enl" style="stroke-width:2" marker-end="url(#g10b-fl-enl)"/>
+  <text x="566" y="156" class="t t-s k-enl">terminó y verificó</text>
+
+  <path d="M380 214 V296" class="ln s-fis" style="stroke-width:2" marker-end="url(#g10b-fl-fis)"/>
+  <text x="250" y="252" class="t t-s k-fis">falla pasajera</text>
+  <text x="250" y="268" class="t t-s t-m">corte, tiempo vencido</text>
+
+  <path d="M330 332 C200 332 110 300 105 218" class="ln s-fis" style="stroke-width:2" marker-end="url(#g10b-fl-fis)"/>
+  <text x="150" y="352" class="t t-s k-fis">tras la espera</text>
+  <text x="150" y="366" class="t t-s t-m">2 · 4 · 8 · 16 s</text>
+
+  <path d="M490 200 L676 285" class="ln s-apl" style="stroke-width:2" marker-end="url(#g10b-fl-apl)"/>
+  <text x="500" y="266" class="t t-s k-apl">falla permanente</text>
+  <text x="500" y="280" class="t t-s k-apl">o sin intentos</text>
+
+  <path d="M760 324 V386 H14 V182 H26" class="ln ln-d" style="stroke-width:1.6" marker-end="url(#g10b-fl)"/>
+  <text x="440" y="378" class="t t-s t-m">solo una persona, después de entender qué pasó</text>
+</svg></div><figcaption><b>La vida de un trabajo en la cola.</b> Cinco estados unidos por flechas. De «pendiente» a «en curso» cuando un trabajador lo toma. De «en curso» a «hecho» cuando la tarea termina y verifica. De «en curso» a «reintentar» cuando hay una falla pasajera; de «reintentar» vuelve a «pendiente» después de una espera que se duplica en cada intento (2, 4, 8, 16 segundos, con una pizca de azar). De «en curso» a «muerto» cuando se acaban los intentos o la falla es permanente. Una flecha punteada sale de «muerto» hacia «pendiente»: solo una persona la recorre, después de entender qué pasó.</figcaption></figure><div class="prose"><p>Dos decisiones de diseño hacen que los reintentos ayuden en lugar de empeorar las cosas.</p><p><b>Esperar cada vez más.</b> Si la OLT no contesta porque está ocupada, reintentar al instante la ocupa más. La regla habitual es la <b>espera exponencial</b> (<i>exponential backoff</i>): 2 segundos antes del segundo intento, 4 antes del tercero, 8, 16, con un tope. Y se le agrega una <b>variación al azar</b> (<i>jitter</i>), unos segundos de más o de menos, para que cincuenta trabajos que fallaron juntos no vuelvan todos en el mismo instante.</p><p><b>Distinguir lo pasajero de lo permanente.</b> Un corte de conexión o un tiempo de espera vencido son pasajeros: vale la pena reintentar. «El plan <code>hogar-750</code> no existe» o «esa serie ya está en otro puerto» son permanentes: reintentar cien veces da cien veces el mismo error y gasta cien sesiones de la OLT. Esos trabajos van directo a muertos.</p><p>Ahora la pregunta del principio. Cuando la conexión se corta <b>después</b> de que la OLT ejecutó el comando, el trabajador cree que falló y reintenta. Con una tarea idempotente, el reintento lee, ve que la ONT ya está y sigue con lo que falte. Sin idempotencia, el reintento choca con «ya existe» y el trabajo muere con la ONT a medias. Ese es el caso que el laboratorio pone a prueba cincuenta veces seguidas.</p></div><div class="lab" id="10-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Cola con fallas</h3></div><p class="hint">Lanza cincuenta altas contra la OLT simulada. Sube la probabilidad de cortes y de respuestas perdidas, elige cuántos intentos tiene cada trabajo y prende o apaga la idempotencia. Mira cómo cada trabajo pasa por sus estados, cuántos terminan, cuántos mueren y cuántas ONT quedan a medias. Fíjate en el tiempo total con y sin espera creciente.</p><style>
+[id="10-lab-1"] .g10a-fila{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font:500 .86rem var(--f-display)}
+[id="10-lab-1"] .g10a-olts{display:grid;gap:6px}
+[id="10-lab-1"] .g10a-olt{display:grid;grid-template-columns:96px 1fr;gap:8px;align-items:center}
+[id="10-lab-1"] .g10a-olt b{font:600 .74rem var(--f-mono);color:var(--muted)}
+[id="10-lab-1"] .g10a-olt b.ocupada{color:var(--accent)}
+[id="10-lab-1"] .g10a-cel{display:flex;flex-wrap:wrap;gap:4px}
+[id="10-lab-1"] .g10a-cel i{width:20px;height:20px;border-radius:4px;background:var(--grid);border:1.5px solid transparent;box-sizing:border-box}
+[id="10-lab-1"] .g10a-cel i.cur{background:var(--accent)}
+[id="10-lab-1"] .g10a-cel i.ok{background:var(--good)}
+[id="10-lab-1"] .g10a-cel i.re{background:var(--c-fis)}
+[id="10-lab-1"] .g10a-cel i.mu{background:var(--warm)}
+[id="10-lab-1"] .g10a-cel i.med{background:var(--warm-soft);border-color:var(--warm)}
+[id="10-lab-1"] .g10a-reloj{font:700 1.3rem var(--f-mono);color:var(--ink)}
+[id="10-lab-1"] .g10a-reloj small{font:500 .8rem var(--f-display);color:var(--muted);margin-left:8px}
+[id="10-lab-1"] .g10a-reloj small.caida{color:var(--warm);font-weight:700}
+</style>
+<div class="ctls">
+  <label class="ctl">Cortes por comando <output id="g10a-pcv">10 %</output><input type="range" id="g10a-pc" min="0" max="30" step="1" value="10" aria-label="Probabilidad de que se corte la conexión en cada comando"></label>
+  <label class="ctl">De esos, la OLT ya lo había hecho <output id="g10a-pav">50 %</output><input type="range" id="g10a-pa" min="0" max="100" step="10" value="50" aria-label="Porcentaje de cortes en que la OLT ya ejecutó el comando"></label>
+  <label class="ctl">Intentos por trabajo <output id="g10a-miv">5</output><input type="range" id="g10a-mi" min="1" max="8" step="1" value="5" aria-label="Intentos máximos por trabajo"></label>
+  <label class="ctl">Caída de la red de gestión a los 20 s <output id="g10a-cav">20 s</output><input type="range" id="g10a-ca" min="0" max="40" step="10" value="20" aria-label="Duración de una caída larga de la red de gestión"></label>
+</div>
+<div class="g10a-fila">
+  <span class="btns" role="group" aria-label="Tarea de alta">
+    <button type="button" id="g10a-idem" aria-pressed="true">Tarea idempotente</button>
+    <button type="button" id="g10a-ing" aria-pressed="false">Lista de órdenes</button>
+  </span>
+  <span class="btns" role="group" aria-label="Espera entre intentos">
+    <button type="button" id="g10a-exp" aria-pressed="true">Espera 2·4·8·16 s</button>
+    <button type="button" id="g10a-fija" aria-pressed="false">Espera fija de 1 s</button>
+  </span>
+</div>
+<div class="btns"><button type="button" class="primary" id="g10a-lanzar">Lanzar 50 altas</button><button type="button" id="g10a-final">Ver el final</button></div>
+<div class="g10a-reloj" id="g10a-reloj" aria-hidden="true">0 s</div>
+<div class="g10a-olts" id="g10a-olts"></div>
+<div class="legend"><span><i style="background:var(--grid)"></i>pendiente</span><span><i style="background:var(--accent)"></i>en curso</span><span><i style="background:var(--c-fis)"></i>reintentar</span><span><i style="background:var(--good)"></i>hecho</span><span><i style="background:var(--warm)"></i>muerto</span><span><i style="background:var(--warm-soft);border:1.5px solid var(--warm)"></i>muerto con la ONT a medias</span></div>
+<div class="readout texto" id="g10a-out" aria-live="polite"></div>
+<p class="hint">Cinco OLT simuladas, diez altas en cada una y cuatro trabajadores; cada OLT atiende un trabajo por vez. Cada alta lee el puerto (1 s), manda tres comandos (2 s cada uno) y verifica (1 s). Los cortes se sortean en cada corrida.</p></div></section>
+<section><h2>Una OLT, una fila: bloqueos para no pisarse</h2><div class="prose"><p>El gestor tiene varios trabajadores para hacer muchas cosas a la vez. Pero si dos de ellos configuran <b>la misma OLT</b> al mismo tiempo, aparecen problemas que ninguna tarea idempotente evita:</p><ul><li>Dos altas en el mismo puerto leen a la vez que el número 9 está libre y las dos lo usan. Una gana y la otra recibe un error, o, en algunas marcas, la segunda pisa a la primera.</li><li>La consola de muchas OLT tiene un solo <b>modo de configuración</b> a la vez: si un trabajador está dentro y otro entra, el segundo espera, recibe un error o, peor, sus comandos se mezclan con los del primero.</li><li>Las OLT admiten pocas sesiones a la vez, y el colector del capítulo 14 también necesita las suyas.</li></ul><p>La regla del gestor del curso es simple: <b>una OLT, una fila</b>. Antes de tocar una OLT, el trabajador toma un <b>bloqueo</b> (<i>lock</i>) a nombre de esa OLT; si otro trabajador lo tiene, el trabajo espera y el trabajador toma otro de otra OLT. Así, veinte OLT pueden avanzar en paralelo, pero cada una recibe un trabajo por vez.</p><p>La cola del esqueleto lo resuelve de la forma más simple: al tomar el siguiente trabajo, <code>gestor/cola.py</code> salta los de cualquier OLT que ya tenga otro trabajo <code>en_proceso</code>, dentro de una transacción <code>BEGIN IMMEDIATE</code>. Un gestor con muchos procesos necesita algo más explícito. En una cola sobre SQLite, el bloqueo puede ser una fila de una tabla con el nombre de la OLT, quién la tiene y <b>hasta cuándo</b>. Esa fecha de vencimiento es lo que se llama un <b>arriendo</b> (<i>lease</i>): si el trabajador que tenía el bloqueo se cae a la mitad, nadie tiene que liberarlo a mano, porque el arriendo vence solo y otro trabajador puede seguir. Tomar el bloqueo tiene que ser una operación <b>atómica</b>, que pasa entera o no pasa: en SQLite, una transacción que empieza con <code>BEGIN IMMEDIATE</code> y actualiza la fila solo si está libre o vencida.</p><p>El arriendo tiene una trampa. Si el trabajador no se cayó, sino que se quedó trabado más tiempo que su arriendo, puede despertar y seguir escribiendo cuando otro ya tomó la OLT. Por eso un trabajador renueva su arriendo mientras trabaja y, antes de cada comando, comprueba que sigue siendo suyo. En sistemas más grandes se usan servicios de coordinación hechos para esto; la idea es la misma.</p></div><figure class="fig fig-flujo" id="10-diagrama-3"><div class="lienzo"><svg viewBox="0 0 980 620" style="min-width:780px" role="img" aria-label="Flujo de un alta idempotente con su bloqueo. Participantes: la cola, el trabajador, el driver de la marca A y la OLT-NORTE-1. 1: el trabajador toma el trabajo. 2: toma el bloqueo de la OLT con un arriendo de 60 segundos. 3 y 4: el driver lee el puerto 0/5/3 y la serie no está. 5: autoriza la ONT. 6: la conexión se corta antes de la respuesta; el trabajo pasa a reintentar y el bloqueo se suelta. 7: ocho segundos después, otro intento con el bloqueo. 8 y 9: lee el puerto y encuentra la ONT ya autorizada con el plan correcto. 10: no envía nada más, verifica y marca el trabajo como hecho.">
+  <defs>
+    <marker id="g10c-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="fl-muted"/></marker>
+    <marker id="g10c-fl-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker>
+    <marker id="g10c-fl-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-fis)"/></marker>
+  </defs>
+  <rect x="20" y="14" width="150" height="52" rx="10" class="caja"/><text x="95" y="37" text-anchor="middle" class="t t-b">Cola</text><text x="95" y="55" text-anchor="middle" class="t t-s t-m">cola.py · SQLite</text>
+  <rect x="220" y="14" width="160" height="52" rx="10" class="caja"/><text x="300" y="37" text-anchor="middle" class="t t-b">Trabajador</text><text x="300" y="55" text-anchor="middle" class="t t-s t-m">trabajador.py</text>
+  <rect x="430" y="14" width="160" height="52" rx="10" class="c-tra"/><text x="510" y="37" text-anchor="middle" class="t t-b">Driver marca A</text><text x="510" y="55" text-anchor="middle" class="t t-s">consola SSH</text>
+  <rect x="640" y="14" width="160" height="52" rx="10" class="c-red"/><text x="720" y="37" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-1</text><text x="720" y="55" text-anchor="middle" class="t t-s">puerto 0/5/3</text>
+  <line x1="95" y1="66" x2="95" y2="590" class="vida"/>
+  <line x1="300" y1="66" x2="300" y2="590" class="vida"/>
+  <line x1="510" y1="66" x2="510" y2="590" class="vida"/>
+  <line x1="720" y1="66" x2="720" y2="590" class="vida"/>
+
+  <line x1="95" y1="100" x2="296" y2="100" class="ln" style="stroke-width:2" marker-end="url(#g10c-fl)"/>
+  <text x="105" y="92" class="t t-s">① trabajo: alta EJMP0003A0F1</text>
+  <line x1="300" y1="134" x2="99" y2="134" class="ln" style="stroke-width:2" marker-end="url(#g10c-fl)"/>
+  <text x="112" y="152" class="t t-s">② bloqueo OLT-NORTE-1, 60 s</text>
+
+  <line x1="300" y1="180" x2="506" y2="180" class="ln" style="stroke-width:2" marker-end="url(#g10c-fl)"/>
+  <text x="312" y="172" class="t t-s">listar_ont(0/5/3)</text>
+  <line x1="510" y1="198" x2="716" y2="198" class="ln s-red" style="stroke-width:2" marker-end="url(#g10c-fl-red)"/>
+  <text x="522" y="190" class="t t-s">③ display ont info</text>
+  <line x1="720" y1="226" x2="514" y2="226" class="ln s-red ln-d" style="stroke-width:2" marker-end="url(#g10c-fl-red)"/>
+  <text x="530" y="244" class="t t-s">④ la serie no está</text>
+
+  <line x1="510" y1="276" x2="716" y2="276" class="ln s-red" style="stroke-width:2.4" marker-end="url(#g10c-fl-red)"/>
+  <text x="522" y="268" class="t t-s">⑤ ont add 0/5/3 9 …</text>
+  
+  <line x1="720" y1="302" x2="640" y2="302" class="ln s-red ln-d" style="stroke-width:2"/>
+  <line x1="420" y1="316" x2="820" y2="316" class="ln s-apl" style="stroke-width:3"/>
+  <text x="826" y="320" class="t t-s k-apl t-b">corte</text>
+  <line x1="510" y1="340" x2="304" y2="340" class="ln s-fis" style="stroke-width:2" marker-end="url(#g10c-fl-fis)"/>
+  <text x="318" y="332" class="t t-s k-fis">⑥ sin respuesta</text>
+  <line x1="300" y1="366" x2="99" y2="366" class="ln s-fis" style="stroke-width:2" marker-end="url(#g10c-fl-fis)"/>
+  <text x="110" y="384" class="t t-s k-fis">reintentar en 8 s · suelta el bloqueo</text>
+
+  <line x1="95" y1="420" x2="296" y2="420" class="ln" style="stroke-width:2" marker-end="url(#g10c-fl)"/>
+  <text x="105" y="412" class="t t-s">⑦ el mismo trabajo, con bloqueo</text>
+  <line x1="510" y1="458" x2="716" y2="458" class="ln s-red" style="stroke-width:2" marker-end="url(#g10c-fl-red)"/>
+  <line x1="300" y1="458" x2="506" y2="458" class="ln" style="stroke-width:2" marker-end="url(#g10c-fl)"/>
+  <text x="522" y="450" class="t t-s">⑧ display ont info</text>
+  <line x1="720" y1="486" x2="514" y2="486" class="ln s-red ln-d" style="stroke-width:2" marker-end="url(#g10c-fl-red)"/>
+  <text x="530" y="504" class="t t-s">⑨ ONT 9, hogar-500, en línea</text>
+  <path d="M510 520 h-210" class="ln ln-d" style="stroke-width:2" marker-end="url(#g10c-fl)"/>
+  <text x="318" y="538" class="t t-s">nada que escribir</text>
+  <line x1="300" y1="566" x2="99" y2="566" class="ln s-enl" style="stroke-width:2" marker-end="url(#g10c-fl)"/>
+  <text x="110" y="558" class="t t-s k-enl t-b">⑩ hecho · suelta el bloqueo</text>
+
+  <g class="t t-xs t-b">
+    <path d="M870 86v76" class="ln" style="stroke-width:3"/><text x="880" y="118" class="t-m">TOMAR</text>
+    <path d="M870 172v76" class="ln s-red" style="stroke-width:3"/><text x="880" y="206" class="k-red">LEER</text>
+    <path d="M870 258v50" class="ln s-red" style="stroke-width:3"/><text x="880" y="282" class="k-red">ESCRIBIR</text>
+    <path d="M870 326v66" class="ln s-fis" style="stroke-width:3"/><text x="880" y="356" class="k-fis">REINTENTAR</text>
+    <path d="M870 404v170" class="ln s-enl" style="stroke-width:3"/><text x="880" y="486" class="k-enl">LEER Y</text><text x="880" y="500" class="k-enl">VERIFICAR</text>
+  </g>
+  <text x="440" y="610" text-anchor="middle" class="t t-s t-m">El reintento no repite el ont add: lee primero, ve que la ONT quedó y solo verifica.</text>
+</svg></div><figcaption><b>Un alta idempotente con su bloqueo.</b> Cuatro participantes: la cola, el trabajador, el <i>driver</i> de la marca A y la <code>OLT-NORTE-1</code>. ① El trabajador toma el trabajo y ② el bloqueo de la OLT con un arriendo de 60 segundos. ③ y ④ El <i>driver</i> lee el puerto <code>0/5/3</code>: la serie no está. ⑤ Autoriza la ONT. ⑥ La conexión se corta antes de la respuesta: el trabajo pasa a «reintentar» y el bloqueo se suelta. ⑦ Ocho segundos después, otro intento: ⑧ y ⑨ lee el puerto y encuentra la ONT ya autorizada, con el plan correcto. ⑩ No envía nada más, verifica y marca el trabajo como hecho. A la derecha, las fases: tomar, leer, escribir, reintentar y verificar. La línea rosada marca el corte.</figcaption></figure></section>
+<section><h2>Transacciones de verdad y transacciones de mentira</h2><div class="prose"><p>Un alta real tiene varios pasos en la OLT: autorizar la ONT, crear el puerto de servicio de Internet, el de voz, aplicar el perfil. Lo ideal sería que fueran <b>una transacción</b> (<i>transaction</i>): o quedan todos o no queda ninguno, como en una base de datos.</p><p><b>Algunas OLT lo permiten de verdad.</b> Con <b>NETCONF</b> (<i>Network Configuration Protocol</i>, protocolo de configuración de red, <a href="https://www.rfc-editor.org/rfc/rfc6241" target="_blank" rel="noopener">RFC 6241</a>), del capítulo 5, el gestor escribe todos los cambios en el almacén <b>candidato</b> (<i>candidate</i>), una copia de trabajo de la configuración que todavía no se aplica. Puede pedirle a la OLT que la valide (<code>validate</code>) y, si todo está bien, la confirma de una vez con <code>commit</code>. Si algo falla antes, <code>discard-changes</code> tira la copia y la configuración en uso queda intacta. NETCONF tiene además un <code>lock</code> propio sobre el almacén, para que nadie más escriba mientras tanto, y una opción de <b>confirmación con plazo</b> (<i>confirmed commit</i>): el cambio se aplica, pero si el gestor no lo vuelve a confirmar antes de un tiempo, la OLT lo deshace sola. Sirve para cambios que podrían cortar justo la conexión de gestión.</p><p><b>La consola no tiene nada de eso.</b> Cada comando se aplica en el momento en que se escribe. Si el tercer comando falla, los dos primeros ya están hechos. Algunas marcas ofrecen un «guardar configuración» al final, pero eso solo decide qué se conserva si la OLT se reinicia: no deshace lo que ya está funcionando. Para un gestor, la consola es una transacción de mentira, y hay que tratarla como tal.</p></div><figure class="fig fig-comparacion" id="10-diagrama-4"><div class="lienzo"><svg viewBox="0 0 960 440" style="min-width:740px" role="img" aria-label="Dos formas de cambiar la OLT. Arriba, NETCONF: los cambios van al almacén candidato, se validan y pasan juntos al almacén en uso con commit; si algo falla, discard-changes borra el candidato y el almacén en uso no se entera. Abajo, la consola: cada comando entra directo a la configuración en uso; si el tercero falla, el primero y el segundo ya están aplicados, y en el diario del gestor está escrito el comando que deshace cada uno. A la derecha, qué queda si se corta a la mitad: nada en NETCONF; dos pasos y su diario en la consola.">
+  <defs>
+    <marker id="g10d-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="fl-muted"/></marker>
+    <marker id="g10d-fl-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-enl)"/></marker>
+  </defs>
+  
+  <text x="20" y="30" class="t t-xs t-b k-enl">NETCONF: TRANSACCIÓN DE VERDAD</text>
+  <rect x="20" y="42" width="190" height="130" rx="10" class="caja"/>
+  <text x="36" y="66" class="t t-s t-b">Pasos del alta</text>
+  <text x="36" y="90" class="t t-s">1 · ONT 9, serie</text>
+  <text x="36" y="110" class="t t-s">2 · servicio Internet</text>
+  <text x="36" y="130" class="t t-s">3 · servicio gestión</text>
+  <text x="36" y="150" class="t t-s">4 · plan</text>
+  <line x1="210" y1="107" x2="246" y2="107" class="ln" style="stroke-width:2" marker-end="url(#g10d-fl)"/>
+  <rect x="250" y="42" width="200" height="130" rx="10" class="caja" style="stroke-dasharray:6 4"/>
+  <text x="350" y="66" text-anchor="middle" class="t t-b">candidato</text>
+  <text x="350" y="86" text-anchor="middle" class="t t-s t-m">copia de trabajo</text>
+  <text x="350" y="112" text-anchor="middle" class="t t-s t-mono">edit-config × 4</text>
+  <text x="350" y="134" text-anchor="middle" class="t t-s t-mono">validate</text>
+  <line x1="450" y1="92" x2="526" y2="92" class="ln s-enl" style="stroke-width:2.4" marker-end="url(#g10d-fl-enl)"/>
+  <text x="488" y="84" text-anchor="middle" class="t t-s t-mono k-enl">commit</text>
+  <rect x="530" y="56" width="170" height="72" rx="10" class="c-enl"/>
+  <text x="615" y="86" text-anchor="middle" class="t t-b">en uso</text>
+  <text x="615" y="106" text-anchor="middle" class="t t-s">los 4 cambios juntos</text>
+  <path d="M350 172 V200" class="ln ln-d" style="stroke-width:1.6" marker-end="url(#g10d-fl)"/>
+  <text x="362" y="196" class="t t-s t-mono t-m">discard-changes: se tira la copia</text>
+  <rect x="730" y="42" width="210" height="130" rx="10" class="c-enl"/>
+  <text x="746" y="66" class="t t-xs t-b">SI SE CORTA A LA MITAD</text>
+  <text x="746" y="94" class="t t-s">nada cambió en uso;</text>
+  <text x="746" y="114" class="t t-s">el candidato se descarta</text>
+  <text x="746" y="134" class="t t-s">y se vuelve a empezar</text>
+
+  <line x1="20" y1="226" x2="940" y2="226" class="ln" style="stroke-width:.8"/>
+
+  
+  <text x="20" y="258" class="t t-xs t-b k-apl">CONSOLA: TRANSACCIÓN DE MENTIRA</text>
+  <rect x="20" y="270" width="190" height="150" rx="10" class="caja"/>
+  <text x="36" y="294" class="t t-s t-b">Pasos del alta</text>
+  <text x="36" y="318" class="t t-s">1 · ONT 9, serie</text>
+  <text x="36" y="338" class="t t-s">2 · servicio Internet</text>
+  <text x="36" y="358" class="t t-s">3 · servicio gestión</text>
+  <text x="36" y="378" class="t t-s">4 · plan</text>
+  <line x1="210" y1="345" x2="246" y2="345" class="ln" style="stroke-width:2" marker-end="url(#g10d-fl)"/>
+  <rect x="250" y="270" width="450" height="150" rx="10" class="caja"/>
+  <text x="266" y="294" class="t t-b">en uso, comando por comando</text>
+  <text x="512" y="294" class="t t-b">diario: cómo deshacer</text>
+  <rect x="266" y="306" width="230" height="24" rx="5" class="c-red"/><text x="276" y="323" class="t t-s">1 · aplicado</text>
+  <text x="512" y="323" class="t t-s t-mono">↩ ont delete 0/5/3 9</text>
+  <rect x="266" y="336" width="230" height="24" rx="5" class="c-red"/><text x="276" y="353" class="t t-s">2 · aplicado</text>
+  <text x="512" y="353" class="t t-s t-mono">↩ borrar el servicio</text>
+  <rect x="266" y="366" width="230" height="24" rx="5" class="c-apl"/><text x="276" y="383" class="t t-s">3 · falla</text>
+  <text x="512" y="383" class="t t-s t-m">sin cambio</text>
+  <text x="276" y="410" class="t t-s t-m">4 · no llegó a enviarse</text>
+  <rect x="730" y="270" width="210" height="150" rx="10" class="c-apl"/>
+  <text x="746" y="294" class="t t-xs t-b">SI SE CORTA A LA MITAD</text>
+  <text x="746" y="322" class="t t-s">los pasos 1 y 2 quedaron;</text>
+  <text x="746" y="342" class="t t-s">el gestor recorre su diario</text>
+  <text x="746" y="362" class="t t-s">al revés y los compensa:</text>
+  <text x="746" y="382" class="t t-s">primero 2, después 1</text>
+</svg></div><figcaption><b>Dos formas de cambiar la OLT.</b> Arriba, NETCONF: los cambios van al almacén candidato (una caja punteada), se validan y pasan juntos al almacén en uso con <code>commit</code>; si algo falla, <code>discard-changes</code> borra el candidato y el almacén en uso no se entera. Abajo, la consola: cada comando entra directo a la configuración en uso; si el tercero falla, el primero y el segundo ya están aplicados, y al lado de cada uno, en el diario del gestor, está escrito el comando que lo deshace. A la derecha de cada fila, qué queda si se corta a la mitad: nada en NETCONF; dos pasos y su diario en la consola.</figcaption></figure><div class="prose"><p>Por eso el <i>driver</i> declara si su OLT tiene transacciones, con las <b>capacidades</b> (<i>capabilities</i>) del capítulo 6: un <i>driver</i> con <code>"netconf"</code> en su conjunto <code>capacidades</code> puede agrupar los pasos en un <code>commit</code>; uno de consola no, y la tarea sabe que tiene que llevar la cuenta ella misma.</p></div></section>
+<section><h2>Vuelta atrás: compensar cuando la OLT no sabe deshacer</h2><div class="prose"><p>Llevar la cuenta tiene un nombre: un <b>diario</b> (<i>journal</i>). Antes de ejecutar cada paso, la tarea escribe en la base de datos qué va a hacer y <b>cuál es el paso que lo deshace</b>. Después de ejecutarlo, lo marca como hecho. Si la tarea falla y decide volver atrás, recorre el diario <b>al revés</b> y ejecuta los pasos de deshacer de todo lo que quedó hecho.</p><p>Esos pasos de deshacer se llaman <b>compensaciones</b> (<i>compensations</i>), y el patrón completo, una serie de pasos donde cada uno tiene su compensación, se conoce como <b>saga</b>. Para un alta en la marca A:</p><div class="tbl"><table><thead><tr><th>Paso</th><th>Lo que hace</th><th>Su compensación</th></tr></thead><tbody><tr><td>1</td><td>Reservar el número 9 del puerto <code>0/5/3</code> en el inventario</td><td>Liberar el número 9</td></tr><tr><td>2</td><td><code>ont add 0/5/3 9 sn EJMP0003A0F1 profile hogar-500</code></td><td><code>ont delete 0/5/3 9</code></td></tr><tr><td>3</td><td>Crear el puerto de servicio de Internet (VLAN 100)</td><td>Borrar ese puerto de servicio</td></tr><tr><td>4</td><td>Crear el puerto de servicio de gestión (VLAN 50)</td><td>Borrar ese puerto de servicio</td></tr><tr><td>5</td><td>Verificar que la ONT está en línea con el plan</td><td>(nada que deshacer)</td></tr></tbody></table></div><p>Tres reglas hacen que las compensaciones funcionen:</p><ul><li><b>Las compensaciones también son idempotentes.</b> «Borrar la ONT 9 si existe» puede correr dos veces sin error. Si la compensación misma se corta a la mitad, se repite.</li><li><b>No toda vuelta atrás es deseable.</b> Si el paso que falló es la verificación porque la ONT todavía no se encendió, tal vez lo correcto no es deshacer, sino esperar. La tarea distingue entre «falló, deshago» y «está incompleto, reintento más tarde».</li><li><b>Algunas cosas no se compensan.</b> Un aviso que ya salió hacia el OSS no se «des-envía»: se manda otro que lo corrige. Por eso los avisos hacia afuera van al final, cuando todo lo demás quedó firme.</li></ul></div><div class="lab" id="10-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Vuelta atrás</h3></div><p class="hint">Elige en qué paso se corta un alta y si la OLT se maneja por consola o por NETCONF. Mira qué quedó hecho en la OLT, qué dice el diario del gestor y qué compensaciones se ejecutan, en qué orden, hasta volver al estado anterior. Después corta también la compensación y mira qué pasa al repetirla.</p><style>
+[id="10-lab-2"] .g10b-fila{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font:500 .86rem var(--f-display)}
+[id="10-lab-2"] .g10b-pasos{display:grid;gap:6px}
+[id="10-lab-2"] .g10b-p{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:8px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:6px 10px;background:var(--paper)}
+[id="10-lab-2"] .g10b-p .n{font:700 .85rem var(--f-mono);color:var(--muted)}
+[id="10-lab-2"] .g10b-p .d{font:500 .85rem var(--f-display);min-width:0}
+[id="10-lab-2"] .g10b-p .d code{display:block;font-size:.76rem;color:var(--muted);overflow-wrap:anywhere}
+[id="10-lab-2"] .g10b-p .e{font:600 .74rem var(--f-display);padding:3px 7px;border-radius:5px;white-space:nowrap;border:1px solid var(--line);color:var(--muted)}
+[id="10-lab-2"] .g10b-p .e.hecho{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+[id="10-lab-2"] .g10b-p .e.cand{border-style:dashed;color:var(--accent);border-color:var(--accent)}
+[id="10-lab-2"] .g10b-p .e.falla{background:var(--warm-soft);color:var(--warm);border-color:var(--warm)}
+[id="10-lab-2"] .g10b-p .e.comp{background:var(--good-soft);color:var(--good);border-color:var(--good)}
+[id="10-lab-2"] .g10b-p .e.pend{background:var(--warm-soft);color:var(--warm);border-color:var(--warm);border-style:dashed}
+[id="10-lab-2"] .g10b-diario{font:500 .78rem/1.55 var(--f-mono);background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:8px 10px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+</style>
+<div class="g10b-fila">
+  <span class="btns" role="group" aria-label="Cómo se maneja la OLT">
+    <button type="button" id="g10b-con" aria-pressed="true">Consola</button>
+    <button type="button" id="g10b-net" aria-pressed="false">NETCONF</button>
+  </span>
+  <label>Se corta en el paso <select id="g10b-corte" aria-label="Paso en que se corta el alta">
+    <option value="2">2 · autorizar la ONT</option><option value="3" selected>3 · servicio de Internet</option><option value="4">4 · servicio de gestión</option><option value="5">5 · verificar</option><option value="0">no se corta</option>
+  </select></label>
+  <label><input type="checkbox" id="g10b-cc"> cortar también la compensación</label>
+</div>
+<div class="btns"><button type="button" class="primary" id="g10b-correr">Correr el alta</button><button type="button" id="g10b-rep">Repetir la compensación</button></div>
+<div class="g10b-pasos" id="g10b-pasos"></div>
+<pre class="g10b-diario" id="g10b-diario" aria-label="Diario del gestor"></pre>
+<div class="readout texto" id="g10b-out" aria-live="polite"></div>
+<p class="hint">El alta de la ONT <code>EJMP0003A0F1</code> como número 9 del puerto <code>0/5/3</code> de la <code>OLT-NORTE-1</code>, con el plan <code>hogar-500</code>. Sintaxis inventada de la marca A del curso.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Un alta que se puede repetir</h3></div><p>Vas a convertir la tarea de alta en idempotente y a correrla tres veces contra la OLT simulada de la marca A, cortando la conexión a la mitad. Necesitas el proyecto del curso, <code>gestor-olt-ejemplo</code>, con sus dependencias instaladas como dice su <code>README.md</code>, y dos terminales abiertas en su carpeta con el entorno activado. La primera queda con la OLT simulada corriendo. La ONT <code>EJMP0003A0F1</code> (la casa 240, orden <code>OS-95001</code>) ya está conectada en el puerto <code>0/5/3</code>, esperando que alguien la autorice; el inventario le dará el número 9.</p><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python -m olt_simulada --marca A --nombre OLT-NORTE-1 --firmware A-5.2 --ssh 2201 --snmp 1161 --netconf 8301 --rest 8081</code><button type="button" class="copiar">Copiar</button></div></div></div><p>La <code>tarea_alta</code> de <code>gestor/trabajador.py</code> <b>no</b> es idempotente a propósito (el propio archivo lo avisa). Primero, mírala fallar con la cola. En la segunda terminal:</p><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python -m olt_simulada.control --olt 8081 reiniciar</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor init --borrar</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m olt_simulada.control --olt 8081 cortar-conexiones --tras-cambios 1</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor alta --orden OS-95001 --serie EJMP0003A0F1 --olt OLT-NORTE-1 --puerto 0/5/3 --plan hogar-500 --descripcion "Casa 240"</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor trabajador</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor cola</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span><code>cortar-conexiones --tras-cambios 1</code> arma un corte: la OLT simulada cortará las sesiones justo después del próximo cambio que reciba, es decir, entre el <code>ont add</code> y la descripción. Mira los registros del trabajador: el primer intento falla con un corte (<code>ErrorConexion</code>, reintentable) y el trabajo vuelve a <code>pendiente</code>; el segundo repite el <code>ont add</code>, recibe <code>Failure: the ONT ID already exists</code> y el trabajo termina <code>muerto</code>, como muestra <code>cola</code>.</span></li><li><span>Escribe tu versión idempotente de <code>tarea_alta</code>: leer el puerto con <code>listar_ont</code>, comparar y llamar a <code>autorizar</code>, <code>aplicar_plan</code> o <code>cambiar_descripcion</code> solo si hace falta. La solución está en <code>soluciones/cap10/alta_idempotente.py</code>, y <code>soluciones/cap10/trabajador_idempotente.py</code> es el trabajador que la usa.</span></li><li><span>Repite los cuatro primeros comandos (con <code>reiniciar</code> e <code>init --borrar</code>, la OLT y el inventario vuelven a empezar) y en lugar de <code>python -m gestor trabajador</code> corre <code>python soluciones/cap10/trabajador_idempotente.py</code>. Después, <code>python -m gestor cola</code>.</span></li><li><span>Para ver las tres corridas seguidas, con la tarea original y con la idempotente y con el corte en dos momentos distintos, corre <code>python soluciones/cap10/probar.py</code>. Usa una base temporal y no toca tu <code>gestor.db</code>.</span></li><li><span>Al final, entra a la consola de la OLT simulada con <code>ssh -p 2201 gestor@127.0.0.1</code> (clave <code>gestor123</code>) y mira la ONT con <code>display ont info 0/5/3 9</code>.</span></li></ol><p><b>Qué observar:</b> con la tarea idempotente, el reintento después del corte ve la ONT ya creada, le pone solo la descripción que faltaba y el trabajo termina <code>hecho</code>; la ONT <code>0/5/3/9</code> queda igual que con una sola corrida (<code>EJMP0003A0F1</code>, <code>hogar-500</code>, «Casa 240»). En <code>probar.py</code>, si el corte se arma antes de la segunda corrida, ni llega a dispararse: la tarea idempotente no tiene nada que cambiar. Con la original, cada repetición falla con <code>the ONT ID already exists</code> y, si el corte cae entre <code>ont add</code> y la descripción, la ONT queda a medias para siempre. Las esperas entre reintentos (2, 4, 8, 16 s) se acortan con la variable <code>GESTOR_ESPERA_BASE</code>, en segundos.</p></div></section>
+<section><h2>Bibliotecas de colas en Python</h2><div class="prose"><p>El esqueleto del curso trae una cola propia, sobre SQLite, para que se vea cada pieza. En producción, muchos equipos usan una biblioteca hecha y probada. Tres ejemplos públicos del ecosistema de Python:</p><ul><li><b>Celery</b>, la más usada y la más completa: trabajadores, reintentos con espera exponencial, tareas programadas y varias opciones de <b>intermediario</b> (<i>broker</i>), el servicio que guarda la fila, como RabbitMQ o Redis.</li><li><b>RQ</b> (<i>Redis Queue</i>), mucho más simple: la cola vive en <b>Redis</b>, una base de datos en memoria, y un trabajo es una función de Python.</li><li><b>Dramatiq</b>, un punto medio, con reintentos y espera exponencial activados de fábrica.</li></ul><p>Ninguna de ellas hace idempotente una tarea. Al contrario: casi todas garantizan que un trabajo se entrega <b>al menos una vez</b> (<i>at-least-once</i>), lo que significa que, si un trabajador se cae justo después de ejecutar un trabajo y antes de avisar que terminó, otro lo va a volver a ejecutar. La biblioteca resuelve la fila; la idempotencia y el bloqueo por OLT siguen siendo trabajo del gestor.</p></div><div class="caso"><b>Un caso real</b><p>Un operador FTTH de la región automatizó sus altas con un <i>script</i> que mandaba los comandos de la consola uno tras otro, sin leer antes. Funcionó bien durante meses, hasta una noche de mantenimiento en la red de gestión con cortes cortos y repetidos. El <i>script</i> reintentaba desde el primer comando: en algunas OLT, el segundo intento falló con «ya existe» y dejó la ONT sin su puerto de servicio; en otras, una versión de firmware asignó otro puerto de servicio en lugar de dar error, y unas decenas de casas quedaron con dos. Encontrarlas llevó días. La corrección fue reescribir cada tarea para que leyera primero y comparara, y agregar una reconciliación nocturna, el tema del capítulo 11, para detectar lo que se escapara.</p></div><div class="ml"><b>En la práctica</b><p>Cuando un trabajo muere, la tentación es apretar «reintentar» en la pantalla de trabajos muertos. Antes conviene leer por qué murió. Si fue un corte, reintentar está bien, y con tareas idempotentes es seguro. Si fue un conflicto («esa serie ya está en otro puerto»), reintentar no lo arregla: hay que averiguar si la ONT se instaló en el puerto equivocado o si la orden trae un dato malo, y el capítulo 8 dice qué hacer con cada caso.</p></div><div class="prose"><p>La idea que queda de este capítulo: <b>cada tarea describe el estado final y puede repetirse sin daño; si la OLT no tiene transacciones, el gestor lleva la cuenta para deshacer.</b></p></div><div class="quiz"><h3>Pruébate</h3><details><summary>¿Qué quiere decir que una tarea sea idempotente?</summary><p>Que correrla una vez o muchas deja el mismo resultado. Una tarea de alta idempotente dice cómo tiene que quedar la ONT, lee el estado actual y hace solo lo que falta.</p></details><details><summary>La conexión se corta justo después de que la OLT ejecutó <code>ont add</code>. ¿Qué pasa en el reintento con una tarea ingenua y con una idempotente?</summary><p>La ingenua repite el <code>ont add</code>, recibe «ya existe» y el trabajo muere con la ONT a medias. La idempotente lee el puerto, encuentra la ONT y sigue con lo que falte.</p></details><details><summary>¿Por qué los reintentos esperan cada vez más y con algo de azar?</summary><p>Para no saturar una OLT que quizá falló por estar ocupada, y para que muchos trabajos que fallaron juntos no vuelvan todos en el mismo instante.</p></details><details><summary>¿Qué fallas van directo a «muerto» sin reintentar?</summary><p>Las permanentes, que reintentar no arregla: un plan que no existe, una serie que ya está en otro puerto, un dato inválido en la orden.</p></details><details><summary>¿Para qué sirve el arriendo del bloqueo de una OLT?</summary><p>Para que, si el trabajador que tiene el bloqueo se cae, el bloqueo venza solo y otro trabajador pueda seguir sin que nadie lo libere a mano.</p></details><details><summary>¿Qué ofrece NETCONF que la consola no tiene?</summary><p>Un almacén candidato donde se preparan los cambios, la validación y el <code>commit</code> que los aplica todos juntos, <code>discard-changes</code> para descartarlos y la confirmación con plazo que deshace sola si no se confirma.</p></details></div><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es un «token de cercado» (<i>fencing token</i>) y qué problema de los bloqueos con arriendo resuelve?<small>Pista: busca «fencing token distributed lock».</small></li><li>¿Qué diferencia hay entre las garantías de entrega «como mucho una vez», «al menos una vez» y «exactamente una vez»?<small>Pista: busca «at-most-once at-least-once exactly-once delivery».</small></li><li>¿Qué hace el modo WAL de SQLite y cómo cambia lo que pueden hacer a la vez varios procesos que escriben en la misma base?<small>Pista: busca «SQLite write-ahead logging concurrency».</small></li><li>¿Qué son los niveles de aislamiento de una transacción en una base de datos relacional?<small>Pista: busca «niveles de aislamiento SQL read committed serializable».</small></li><li>¿Qué es un «disyuntor» (<i>circuit breaker</i>) en un sistema que llama a otro, y en qué se diferencia de un reintento?<small>Pista: busca «circuit breaker pattern».</small></li></ol></div><div class="vids"><span>Para saber más</span><a class="vid" href="https://www.rfc-editor.org/rfc/rfc6241" target="_blank" rel="noopener">RFC 6241: Network Configuration Protocol, NETCONF (inglés) <small>norma</small></a><a class="vid" href="https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/" target="_blank" rel="noopener">Timeouts, retries, and backoff with jitter, Amazon Builders' Library (inglés) <small>lectura</small></a><a class="vid" href="https://microservices.io/patterns/data/saga.html" target="_blank" rel="noopener">El patrón saga, en microservices.io (inglés) <small>lectura</small></a><a class="vid" href="https://www.sqlite.org/lang_transaction.html" target="_blank" rel="noopener">Transacciones en SQLite (inglés) <small>referencia</small></a><a class="vid" href="https://docs.celeryq.dev/en/stable/" target="_blank" rel="noopener">Documentación de Celery (inglés) <small>herramienta</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const OLT=['OLT-NORTE-1','OLT-NORTE-2','OLT-NORTE-4','OLT-CENTRO-1','OLT-SUR-1'];
+  const N=50, W=4;
+  let idem=true, expo=true, ev=[], fin=0, res=null, timer=null;
+  function caida(t){const d=+$('#g10a-ca').value;return d>0&&t>=20&&t<20+d;}
+  function simular(){
+    const pc=+$('#g10a-pc').value/100, pa=+$('#g10a-pa').value/100, MI=+$('#g10a-mi').value;
+    const jobs=[];for(let i=0;i<N;i++)jobs.push({olt:i%5,listo:0,int:0,hecho:[false,false,false],est:'pen'});
+    const libreOLT=OLT.map(()=>0), libreW=Array(W).fill(0);
+    ev=[];let intentos=0;
+    const marca=(t,j,e)=>{jobs[j].est=e;ev.push([t,j,e]);};
+    let guard=0;
+    while(guard++<5000){
+      const pend=jobs.map((j,i)=>i).filter(i=>jobs[i].est==='pen'||jobs[i].est==='re');
+      if(!pend.length)break;
+      // el trabajador que se libera primero
+      let w=0;for(let k=1;k<W;k++)if(libreW[k]<libreW[w])w=k;
+      let tw=libreW[w];
+      // trabajos listos cuya OLT esté libre
+      let cand=pend.map(i=>({i,t:Math.max(tw,jobs[i].listo,libreOLT[jobs[i].olt])})).sort((a,b)=>a.t-b.t||a.i-b.i);
+      const c=cand[0];let t=c.t;const j=jobs[c.i];
+      intentos++;j.int++;marca(t,c.i,'cur');
+      // un intento
+      let ok=true, perm=false;
+      t+=1; if(caida(t)){ok=false;}
+      if(ok)for(let s=0;s<3;s++){
+        if(j.hecho[s]){ if(idem)continue; else {perm=true;ok=false;break;} }
+        t+=2;
+        if(caida(t)){ok=false;break;}
+        if(Math.random()<pc){ if(Math.random()<pa)j.hecho[s]=true; ok=false;break; }
+        j.hecho[s]=true;
+      }
+      if(ok){t+=1;marca(t,c.i,'ok');}
+      else if(perm||j.int>=MI){marca(t,c.i,j.hecho.some(x=>x)?'med':'mu');}
+      else{const esp=expo?Math.pow(2,j.int)+Math.random()*Math.pow(2,j.int-1):1;j.listo=t+esp;marca(t,c.i,'re');j.est='re';}
+      libreW[w]=t;libreOLT[j.olt]=t;
+    }
+    fin=ev.reduce((m,e)=>Math.max(m,e[0]),0);
+    const cnt={ok:0,mu:0,med:0};jobs.forEach(j=>{if(cnt[j.est]!==undefined)cnt[j.est]++;});
+    res={cnt,intentos,fin};
+  }
+  function estadoEn(t){
+    const st=Array(N).fill('pen');ev.forEach(([te,j,e])=>{if(te<=t)st[j]=e;});return st;
+  }
+  function pintar(t){
+    const st=estadoEn(t);
+    const cls={pen:'',cur:'cur',ok:'ok',re:'re',mu:'mu',med:'med'};
+    let h='';OLT.forEach((o,k)=>{const mias=st.map((e,i)=>[e,i]).filter(x=>x[1]%5===k);
+      const ocup=mias.some(x=>x[0]==='cur');
+      h+='<div class="g10a-olt"><b class="'+(ocup?'ocupada':'')+'">'+o+'</b><span class="g10a-cel">'+mias.map(x=>'<i class="'+cls[x[0]]+'" title="alta '+(x[1]+1)+'"></i>').join('')+'</span></div>';});
+    $('#g10a-olts').innerHTML=h;
+    $('#g10a-reloj').innerHTML=Math.round(t)+' s'+(caida(t)?'<small class="caida">red de gestión caída</small>':'<small>tiempo simulado</small>');
+  }
+  function resumen(){
+    const {cnt,intentos,fin}=res;
+    $('#g10a-out').innerHTML=
+      '<span class="'+(cnt.ok===N?'ok':'big')+'">'+cnt.ok+' de '+N+' altas hechas · '+(cnt.mu+cnt.med)+' muertas'+(cnt.med?' · '+cnt.med+' con la ONT a medias':'')+'</span>'+
+      '<span>'+intentos+' intentos en total; el último trabajo terminó a los '+Math.round(fin)+' s simulados.</span>'+
+      (!idem&&cnt.med?'<span class="warn">Sin idempotencia, cada respuesta perdida termina en «la ONT ya existe» y el trabajo muere con la ONT autorizada sin servicio.</span>':'')+
+      (idem&&cnt.med?'<span>Las que quedaron a medias se quedaron sin intentos: súbelos o usa la espera creciente.</span>':'')+
+      (!expo&&+$('#g10a-ca').value>0&&(cnt.mu+cnt.med)?'<span class="warn">Con espera fija, los trabajos gastan sus intentos durante la caída de la red de gestión y mueren aunque la red vuelva enseguida.</span>':'')+
+      (expo&&+$('#g10a-ca').value>0?'<span>Con espera creciente, 2 + 4 + 8 + 16 s suman unos 30 s: un trabajo sobrevive a una caída de ese orden.</span>':'');
+  }
+  function lanzar(animar){
+    if(timer){clearInterval(timer);timer=null;}
+    simular();
+    const reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if(!animar||reduce){pintar(fin);resumen();return;}
+    $('#g10a-out').innerHTML='<span>Corriendo…</span>';
+    let t=0;const paso=Math.max(0.5,fin/120);
+    timer=setInterval(()=>{t+=paso;if(t>=fin){t=fin;clearInterval(timer);timer=null;pintar(t);resumen();return;}pintar(t);},60);
+  }
+  function out(){$('#g10a-pcv').textContent=$('#g10a-pc').value+' %';$('#g10a-pav').textContent=$('#g10a-pa').value+' %';$('#g10a-miv').textContent=$('#g10a-mi').value;$('#g10a-cav').textContent=(+$('#g10a-ca').value?$('#g10a-ca').value+' s':'sin caída');}
+  function tog(a,b,v){$(a).setAttribute('aria-pressed',v);$(b).setAttribute('aria-pressed',!v);}
+  $('#g10a-idem').addEventListener('click',()=>{idem=true;tog('#g10a-idem','#g10a-ing',true);lanzar(false);});
+  $('#g10a-ing').addEventListener('click',()=>{idem=false;tog('#g10a-idem','#g10a-ing',false);lanzar(false);});
+  $('#g10a-exp').addEventListener('click',()=>{expo=true;tog('#g10a-exp','#g10a-fija',true);lanzar(false);});
+  $('#g10a-fija').addEventListener('click',()=>{expo=false;tog('#g10a-exp','#g10a-fija',false);lanzar(false);});
+  ['#g10a-pc','#g10a-pa','#g10a-mi','#g10a-ca'].forEach(s=>{$(s).addEventListener('input',out);$(s).addEventListener('change',()=>lanzar(false));});
+  $('#g10a-lanzar').addEventListener('click',()=>lanzar(true));
+  $('#g10a-final').addEventListener('click',()=>{if(timer){clearInterval(timer);timer=null;}if(!res)simular();pintar(fin);resumen();});
+  out();lanzar(false);
+})();
+</script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const P=[
+    {d:'Reservar el número 9 en el inventario',c:'inventario: 0/5/3/9 reservado',u:'liberar el número 9',olt:false},
+    {d:'Autorizar la ONT',c:'ont add 0/5/3 9 sn EJMP0003A0F1 profile hogar-500',u:'ont delete 0/5/3 9',olt:true},
+    {d:'Servicio de Internet (VLAN 100)',c:'service-port add 0/5/3 9 gem 1 vlan 100',u:'service-port delete 0/5/3 9 vlan 100',olt:true},
+    {d:'Servicio de gestión (VLAN 50)',c:'service-port add 0/5/3 9 gem 3 vlan 50',u:'service-port delete 0/5/3 9 vlan 50',olt:true},
+    {d:'Verificar: ONT en línea con el plan',c:'display ont info 0/5/3 9',u:null,olt:false},
+    {d:'Avisar al OSS que el alta terminó',c:'POST aviso OS-90010: hecha',u:null,olt:false}
+  ];
+  let modo='con', st=null;
+  function correr(){
+    const corte=+$('#g10b-corte').value, cc=$('#g10b-cc').checked;
+    st={est:P.map(()=>'—'),diario:[],comp:[],pendientes:[],ok:false};
+    const D=s=>st.diario.push(s);
+    let fallo=0;
+    if(modo==='con'){
+      for(let i=0;i<P.length;i++){
+        const n=i+1;
+        if(P[i].u)D('paso '+n+' · voy a: '+P[i].c+'\n         deshacer: '+P[i].u);
+        if(n===corte){st.est[i]='falla';D('paso '+n+' · FALLA (corte): no hay respuesta');fallo=n;break;}
+        st.est[i]='hecho';if(P[i].u)D('paso '+n+' · hecho');
+      }
+    }else{
+      st.est[0]='hecho';D('paso 1 · voy a: reservar 0/5/3/9 · deshacer: liberar');D('paso 1 · hecho');
+      D('lock running · edit-config al candidato (pasos 2 a 4)');
+      for(let i=1;i<4;i++){const n=i+1;if(n===corte){st.est[i]='falla';fallo=n;D('paso '+n+' · FALLA (corte) en el candidato');break;}st.est[i]='cand';}
+      if(fallo){D('discard-changes · unlock: la configuración en uso no cambió');for(let i=1;i<4;i++)if(st.est[i]==='cand')st.est[i]='—';}
+      else{D('commit confirmado con plazo de 120 s');for(let i=1;i<4;i++)st.est[i]='hecho';
+        if(corte===5){st.est[4]='falla';fallo=5;D('paso 5 · FALLA: la ONT no aparece en línea');D('no se confirma el commit: al vencer el plazo, la OLT vuelve sola a la configuración anterior');for(let i=1;i<4;i++)st.est[i]='comp';}
+        else{st.est[4]='hecho';D('commit final · unlock');}
+      }
+      if(!fallo){st.est[5]='hecho';}
+    }
+    if(!fallo){st.ok=true;if(modo==='con'){}else D('paso 6 · aviso al OSS enviado');render();return;}
+    st.fallo=fallo;
+    // compensaciones del diario, al revés
+    for(let i=P.length-1;i>=0;i--){
+      if(!P[i].u)continue;
+      if(st.est[i]==='hecho'||(modo==='con'&&st.est[i]==='falla'))st.pendientes.push(i);
+    }
+    compensar(cc);
+  }
+  function compensar(cortar){
+    const D=s=>st.diario.push(s);
+    let hechas=0;
+    while(st.pendientes.length){
+      const i=st.pendientes[0];
+      if(cortar&&hechas===1){D('compensación · CORTE: quedan '+st.pendientes.length+' por hacer');break;}
+      const existia=st.est[i]==='hecho';
+      D('compensa paso '+(i+1)+' · '+P[i].u+(existia?' · hecho':' · no existía, nada que hacer'));
+      st.est[i]='comp';st.pendientes.shift();hechas++;
+    }
+    st.est.forEach((e,i)=>{if(st.pendientes.includes(i))st.est[i]='pend';});
+    render();
+  }
+  function render(){
+    if(!st)return;
+    const lab={'—':['','sin hacer'],hecho:['hecho','hecho'],cand:['cand','en el candidato'],falla:['falla','falló'],comp:['comp','compensado'],pend:['pend','falta compensar']};
+    $('#g10b-pasos').innerHTML=P.map((p,i)=>{const [c,t]=lab[st.est[i]];
+      return '<div class="g10b-p"><span class="n">'+(i+1)+'</span><span class="d">'+p.d+'<code>'+p.c+'</code></span><span class="e '+c+'">'+t+'</span></div>';}).join('');
+    $('#g10b-diario').textContent='Diario del gestor\n'+st.diario.join('\n');
+    const enOLT=P.map((p,i)=>p.olt&&st.est[i]==='hecho'||p.olt&&st.est[i]==='pend').filter(x=>x).length;
+    let txt;
+    if(st.ok)txt='<span class="ok">El alta terminó: la ONT 9 está en línea y el OSS recibió el aviso.</span>';
+    else if(st.pendientes.length)txt='<span class="warn">La compensación se cortó: quedan '+st.pendientes.length+' pasos por deshacer y '+enOLT+' cambios sueltos en la OLT. Repetirla es seguro, porque cada compensación es idempotente.</span>';
+    else txt='<span class="ok">Volvió al estado anterior: nada del alta quedó en la OLT ni en el inventario, y al OSS no se le avisó nada.</span>'+
+      (modo==='net'?(st.fallo===5?'<span>Con NETCONF, el commit se aplicó, pero como nadie lo confirmó, al vencer el plazo la OLT volvió sola a la configuración anterior; solo hubo que liberar la reserva del inventario.</span>':'<span>Con NETCONF, lo que estaba en el candidato se descartó sin tocar la configuración en uso; solo hubo que liberar la reserva del inventario.</span>'):'<span>Con la consola, el diario dijo qué deshacer y en qué orden: del último paso hecho al primero.</span>');
+    $('#g10b-out').innerHTML=txt;
+  }
+  function m(v){modo=v;$('#g10b-con').setAttribute('aria-pressed',v==='con');$('#g10b-net').setAttribute('aria-pressed',v==='net');correr();}
+  $('#g10b-con').addEventListener('click',()=>m('con'));
+  $('#g10b-net').addEventListener('click',()=>m('net'));
+  $('#g10b-correr').addEventListener('click',correr);
+  $('#g10b-corte').addEventListener('change',correr);
+  $('#g10b-cc').addEventListener('change',correr);
+  $('#g10b-rep').addEventListener('click',()=>{if(st&&st.pendientes.length){st.diario.push('se repite la compensación');compensar(false);}});
+  correr();
+})();
+</script>
+</body>
+</html>

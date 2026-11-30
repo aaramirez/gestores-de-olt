@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Arquitectura · Gestores de OLT: el software que administra la red de fibra · Gestores de OLT: el software que administra la red de fibra</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se diseña y se construye el software que administra muchas OLT de varias marcas: la arquitectura, las formas de hablar con cada equipo (consola, SNMP, NETCONF/YANG y APIs), los traductores por marca, el modelo de datos, el autodescubrimiento de ONT, las plantillas de planes, las tareas idempotentes, la reconciliación, la API hacia los demás sistemas, la seguridad, la escala y las pruebas, con Python.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="arquitectura">
+<header class="topbar"><a class="brand" href="index.html"><b>Gestores</b> de OLT</a><span class="eyebrow">Curso visual e interactivo · Telco</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 02 DE 16</span><h1>Las piezas de un gestor: del clic al comando en la OLT</h1><p class="lede">Entre el botón «autorizar» y la ONT en línea hay seis piezas, y cada una existe por una razón. Este capítulo las presenta con la cocina de un restaurante, sigue un alta de punta a punta y te deja el esqueleto en Python que el curso va a completar.</p></header>
+<section><div class="prose"><p>La primera versión del gestor de Fibra Ejemplo la escribió Tomás en un fin de semana, y funcionaba. Era una página web con un botón «autorizar». Al apretarlo, el servidor web abría una conexión SSH a la OLT, escribía los comandos, esperaba la respuesta y devolvía «listo». Con la <code>OLT-NORTE-1</code> en el laboratorio, tardaba seis segundos.</p><p>El lunes la probaron con tres personas de atención a la vez. Una alta se quedó colgada cuarenta segundos porque la OLT estaba lenta. Otra falló porque la OLT ya tenía abiertas todas las sesiones de consola que acepta. La tercera se cortó porque la persona cerró la pestaña del navegador a la mitad, y la ONT quedó agregada sin su servicio. Nadie sabía cuáles se habían hecho y cuáles no.</p><p>Valentina no culpó al código, que era correcto. Culpó a la forma: <b>la pantalla estaba hablando directo con la OLT</b>. Este capítulo arma la forma correcta, pieza por pieza, y sigue un alta por todas ellas.</p></div><figure class="fig fig-arquitectura" id="02-diagrama-1"><div class="lienzo"><svg viewBox="0 0 920 560" style="min-width:740px" role="img" aria-label="Las seis piezas del gestor de OLT: arriba, la interfaz web y el OSS entran por la API; la API escribe en el inventario y en la cola de trabajos; los trabajadores toman trabajos de la cola y llaman al driver de la marca A o de la marca B, que hablan con las OLT; el colector lee estados, potencias y alarmas de las OLT; a la derecha, la base de datos guarda el inventario, la cola y la historia.">
+  <style>.g21-s{font-size:12px}</style>
+  <defs><symbol id="g21i-base" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.5"/><path d="M4.5 5.5v13c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-13M4.5 12c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5"/></g></symbol><symbol id="g21i-cola" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="15" width="18" height="4" rx="1"/></g></symbol><symbol id="g21i-engranaje" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></g></symbol><symbol id="g21i-factura" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l3 3v15H6z"/><path d="M9 9h6M9 13h6M9 17h4"/></g></symbol><symbol id="g21i-monitor" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></g></symbol><symbol id="g21i-olt" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="1.5"/><path d="M6 10h3M6 14h3M12 10h.01M15 10h.01M18 10h.01M12 14h.01M15 14h.01M18 14h.01"/></g></symbol><symbol id="g21i-servidor" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/><path d="M8 6.5h.01M8 17.5h.01M12 6.5h5M12 17.5h5"/></g></symbol>
+    <marker id="g21-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="g21-fl-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker>
+    <marker id="g21-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--muted)"/></marker>
+  </defs>
+
+  
+  <rect x="10" y="10" width="660" height="80" rx="12" class="d-sis" style="fill-opacity:.35"/>
+  <text x="26" y="30" class="t t-xs t-b k-sis">QUIEN PIDE</text>
+  <rect x="120" y="36" width="170" height="44" rx="10" class="caja"/><use href="#g21i-monitor" x="128" y="44" width="28" height="28" class="ico"/><text x="164" y="63" class="t t-b">Interfaz web</text>
+  <rect x="330" y="36" width="170" height="44" rx="10" class="caja"/><use href="#g21i-servidor" x="338" y="44" width="28" height="28" class="ico"/><text x="374" y="63" class="t t-b">OSS, scripts</text>
+
+  
+  <rect x="10" y="104" width="660" height="290" rx="12" class="caja"/>
+  <text x="26" y="124" class="t t-xs t-b">EL GESTOR</text>
+  <rect x="200" y="134" width="220" height="44" rx="10" class="c-apl"/><text x="310" y="161" text-anchor="middle" class="t t-b">API</text>
+  <path d="M205 80 V132 M415 80 V132" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g21-fl-apl)"/>
+
+  <rect x="40" y="210" width="190" height="52" rx="10" class="caja"/><use href="#g21i-factura" x="48" y="221" width="28" height="28" class="ico"/><text x="84" y="233" class="t t-b">Inventario</text><text x="84" y="251" class="t g21-s t-m">lo que debería haber</text>
+  <rect x="270" y="210" width="190" height="52" rx="10" class="caja"/><use href="#g21i-cola" x="278" y="221" width="28" height="28" class="ico"/><text x="314" y="233" class="t t-b">Cola de trabajos</text><text x="314" y="251" class="t g21-s t-m">pendientes y estados</text>
+  <path d="M250 178 L180 208 M330 178 L350 208" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g21-fl-apl)"/>
+
+  <rect x="270" y="296" width="190" height="52" rx="10" class="caja"/><use href="#g21i-engranaje" x="278" y="307" width="28" height="28" class="ico"/><text x="314" y="319" class="t t-b">Trabajadores</text><text x="314" y="337" class="t g21-s t-m">uno por OLT a la vez</text>
+  <path d="M365 262 V294" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g21-fl-apl)"/>
+
+  <rect x="500" y="210" width="150" height="138" rx="10" class="caja"/><use href="#g21i-monitor" x="508" y="220" width="28" height="28" class="ico"/><text x="544" y="240" class="t t-b">Colector</text>
+  <text x="514" y="270" class="t g21-s t-m">estados cada minuto</text>
+  <text x="514" y="290" class="t g21-s t-m">potencias cada 15 min</text>
+  <text x="514" y="310" class="t g21-s t-m">alarmas al momento</text>
+  <path d="M600 210 V194 H110 V208" class="ln s-red ln-d" style="stroke-width:1.8;fill:none" marker-end="url(#g21-fl-red)"/>
+  <text x="470" y="188" class="t g21-s k-red">estado observado</text>
+
+  <rect x="200" y="362" width="120" height="26" rx="8" class="c-apl"/><text x="260" y="380" text-anchor="middle" class="t g21-s t-b">driver A</text>
+  <rect x="340" y="362" width="120" height="26" rx="8" class="c-apl"/><text x="400" y="380" text-anchor="middle" class="t g21-s t-b">driver B</text>
+  <path d="M340 348 L280 360 M390 348 L400 360" class="ln s-apl" style="stroke-width:2"/>
+
+  
+  <rect x="10" y="410" width="660" height="140" rx="12" class="d-oper" style="fill-opacity:.35"/>
+  <text x="26" y="430" class="t t-xs t-b k-oper">LA RED</text>
+  <rect x="150" y="460" width="170" height="56" rx="10" class="caja"/><use href="#g21i-olt" x="158" y="472" width="32" height="32" class="ico"/><text x="198" y="484" class="t t-b">OLT-NORTE-1</text><text x="198" y="502" class="t g21-s t-m">marca A</text>
+  <rect x="360" y="460" width="170" height="56" rx="10" class="caja"/><use href="#g21i-olt" x="368" y="472" width="32" height="32" class="ico"/><text x="408" y="484" class="t t-b">OLT-NORTE-3</text><text x="408" y="502" class="t g21-s t-m">marca B</text>
+  <path d="M250 388 V458 M410 388 L430 458" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g21-fl-apl)"/>
+  <text x="200" y="440" class="t g21-s k-apl">escribe</text>
+  <path d="M520 460 C 580 420, 590 380, 590 350" class="ln s-red ln-d" style="stroke-width:1.8;fill:none" marker-end="url(#g21-fl-red)"/>
+  <path d="M320 470 C 470 450, 560 420, 575 350" class="ln s-red ln-d" style="stroke-width:1.8;fill:none" marker-end="url(#g21-fl-red)"/>
+  <text x="560" y="450" class="t g21-s k-red">lee</text>
+
+  
+  <rect x="700" y="104" width="210" height="290" rx="12" class="caja"/>
+  <use href="#g21i-base" x="782" y="120" width="44" height="44" class="ico"/>
+  <text x="805" y="186" text-anchor="middle" class="t t-b">Base de datos</text>
+  <text x="805" y="206" text-anchor="middle" class="t g21-s t-m">SQLite en el curso,</text>
+  <text x="805" y="222" text-anchor="middle" class="t g21-s t-m">PostgreSQL en producción</text>
+  <text x="720" y="256" class="t g21-s">· inventario: deseado</text>
+  <text x="720" y="276" class="t g21-s">  y observado</text>
+  <text x="720" y="296" class="t g21-s">· cola de trabajos</text>
+  <text x="720" y="316" class="t g21-s">· historia de potencias</text>
+  <text x="720" y="336" class="t g21-s">· registro de comandos</text>
+  <path d="M670 250 H698" class="ln" style="stroke-width:2" marker-end="url(#g21-fl)"/>
+  <text x="805" y="420" text-anchor="middle" class="t g21-s t-m">solo trabajadores y colector</text>
+  <text x="805" y="438" text-anchor="middle" class="t g21-s t-m">hablan con las OLT</text>
+</svg></div><figcaption><b>Las seis piezas del gestor.</b> De arriba abajo. Arriba, quien pide: la interfaz web y otros sistemas como el OSS, que entran por la API. En el medio, el corazón: la API escribe en el inventario y en la cola de trabajos; los trabajadores toman trabajos de la cola y llaman al <i>driver</i> de la marca que toca; el colector, al costado, sube estados, potencias y alarmas. Abajo, las OLT de las marcas A y B. A la derecha, la base de datos que comparten el inventario, la cola y el colector. Las flechas de color van hacia la OLT (escribir) y las punteadas vuelven de ella (leer).</figcaption></figure></section>
+<section><h2>La cocina de un restaurante</h2><div class="analogia"><b>Imagínalo así</b><p>Piensa en un restaurante con mucha gente. El <b>mesero</b> toma el pedido en la mesa y lo escribe en una <b>comanda</b>: no entra a la cocina a cocinar ni se queda esperando junto a la hornalla. Pega la comanda en el <b>riel</b> de pedidos y vuelve a atender. Los <b>cocineros</b> toman las comandas del riel en orden, y cada uno sabe preparar sus platos: uno hace las pastas, otro la parrilla. Si a un plato le falta un ingrediente, la comanda vuelve al riel con una nota. Mientras tanto, alguien revisa la <b>despensa</b> y anota lo que hay. Y el <b>libro de recetas</b> dice cómo debe quedar cada plato, aunque el cocinero cambie.</p></div><div class="prose"><p>En el gestor de OLT, la <b>API</b> es el mesero: recibe el pedido y lo anota, pero no cocina. La <b>cola de trabajos</b> es el riel de comandas. Los <b>trabajadores</b> son los cocineros, y cada uno usa el <b><i>driver</b></i> de la marca, que es su especialidad. El <b>colector</b> es quien revisa la despensa: sube de las OLT lo que realmente hay. El <b>inventario</b> es el libro de recetas: cómo debería quedar cada OLT. Y la <b>base de datos</b> es la libreta donde todo eso queda escrito.</p><p>La analogía explica la falla del primer gestor de Tomás: el mesero entraba a la cocina, cocinaba él mismo y dejaba a la mesa esperando. Con tres mesas funcionaba; con treinta, no. Y si el cliente se iba a la mitad, el plato quedaba a medio hacer en la hornalla sin que nadie lo anotara.</p></div><figure class="fig fig-esquema" id="02-diagrama-2"><div class="lienzo"><svg viewBox="0 0 900 482" style="min-width:720px" role="img" aria-label="El restaurante y el gestor, pieza por pieza: el mesero es la API, el riel de comandas es la cola de trabajos, los cocineros con su especialidad son los trabajadores con su driver, la despensa es lo que mira el colector, el libro de recetas es el inventario y la libreta es la base de datos. Regla común: quien toma el pedido nunca cocina.">
+<style>.g22-s{font-size:12px}</style>
+<text x="200" y="34" text-anchor="middle" class="t t-xs t-b t-m">EN EL RESTAURANTE</text><text x="680" y="34" text-anchor="middle" class="t t-xs t-b k-apl">EN EL GESTOR</text>
+<rect x="40" y="60" width="320" height="50" rx="10" class="caja"/><text x="58" y="81" class="t t-b">Mesero</text><text x="58" y="99" class="t g22-s t-m">toma el pedido y lo anota</text>
+<rect x="520" y="60" width="340" height="50" rx="10" class="c-apl"/><text x="538" y="81" class="t t-b">API</text><text x="538" y="99" class="t g22-s">valida y encola; no habla con la OLT</text>
+<path d="M362 85 H518" class="ln" style="stroke-width:1.6;stroke-dasharray:2 4"/>
+<rect x="40" y="122" width="320" height="50" rx="10" class="caja"/><text x="58" y="143" class="t t-b">Riel de comandas</text><text x="58" y="161" class="t g22-s t-m">los pedidos esperan en orden</text>
+<rect x="520" y="122" width="340" height="50" rx="10" class="c-apl"/><text x="538" y="143" class="t t-b">Cola de trabajos</text><text x="538" y="161" class="t g22-s">pendiente, en curso, hecho, muerto</text>
+<path d="M362 147 H518" class="ln" style="stroke-width:1.6;stroke-dasharray:2 4"/>
+<rect x="40" y="184" width="320" height="50" rx="10" class="caja"/><text x="58" y="205" class="t t-b">Cocineros</text><text x="58" y="223" class="t g22-s t-m">cada uno con su especialidad</text>
+<rect x="520" y="184" width="340" height="50" rx="10" class="c-apl"/><text x="538" y="205" class="t t-b">Trabajadores y drivers</text><text x="538" y="223" class="t g22-s">uno sabe la marca A, otro la B</text>
+<path d="M362 209 H518" class="ln" style="stroke-width:1.6;stroke-dasharray:2 4"/>
+<rect x="40" y="246" width="320" height="50" rx="10" class="caja"/><text x="58" y="267" class="t t-b">Despensa</text><text x="58" y="285" class="t g22-s t-m">alguien anota lo que hay</text>
+<rect x="520" y="246" width="340" height="50" rx="10" class="c-apl"/><text x="538" y="267" class="t t-b">Colector</text><text x="538" y="285" class="t g22-s">estados, potencias y alarmas</text>
+<path d="M362 271 H518" class="ln" style="stroke-width:1.6;stroke-dasharray:2 4"/>
+<rect x="40" y="308" width="320" height="50" rx="10" class="caja"/><text x="58" y="329" class="t t-b">Libro de recetas</text><text x="58" y="347" class="t g22-s t-m">cómo debe quedar cada plato</text>
+<rect x="520" y="308" width="340" height="50" rx="10" class="c-apl"/><text x="538" y="329" class="t t-b">Inventario</text><text x="538" y="347" class="t g22-s">el estado deseado de cada OLT</text>
+<path d="M362 333 H518" class="ln" style="stroke-width:1.6;stroke-dasharray:2 4"/>
+<rect x="40" y="370" width="320" height="50" rx="10" class="caja"/><text x="58" y="391" class="t t-b">Libreta</text><text x="58" y="409" class="t g22-s t-m">todo queda escrito</text>
+<rect x="520" y="370" width="340" height="50" rx="10" class="c-apl"/><text x="538" y="391" class="t t-b">Base de datos</text><text x="538" y="409" class="t g22-s">inventario, cola e historia</text>
+<path d="M362 395 H518" class="ln" style="stroke-width:1.6;stroke-dasharray:2 4"/>
+<text x="450" y="456" text-anchor="middle" class="t t-b">Regla común: quien toma el pedido nunca cocina.</text>
+</svg></div><figcaption><b>El restaurante y el gestor, pieza por pieza.</b> Dos columnas. A la izquierda, el restaurante: mesero, riel de comandas, cocineros con su especialidad, despensa, libro de recetas y libreta. A la derecha, la pieza del gestor que cumple el mismo papel: API, cola de trabajos, trabajadores con su <i>driver</i>, colector, inventario y base de datos. Las líneas unen cada par. Debajo, la regla que comparten: quien toma el pedido nunca cocina.</figcaption></figure></section>
+<section><h2>El inventario: lo que debería haber en cada OLT</h2><div class="prose"><p>El <b>inventario</b> (<i>inventory</i>) es la lista de todo lo que el gestor administra, guardada con su forma: OLT, tarjetas, puertos PON, ONT y el servicio de cada una. En Las Acacias, el inventario dice que la <code>OLT-NORTE-1</code> tiene una tarjeta en la ranura 5 con 8 puertos, que en el puerto <code>0/5/3</code> está la ONT 1 con serie <code>EJMP0001A2B3</code> y plan Hogar 200 (Elena) y la ONT 5 con serie <code>EJMP0002D214</code> y plan Hogar 500 + Voz (Carmen).</p><p>Lo importante es la palabra <b>debería</b>. El inventario no es una copia de la OLT: es la intención del operador. Por eso cada dato que puede cambiar tiene dos valores: el <b>estado deseado</b> (<i>desired state</i>), lo que el gestor quiere que haya, y el <b>estado observado</b> (<i>observed state</i>), lo que la OLT dijo la última vez que se le preguntó. Cuando Elena pasa de Hogar 200 a Hogar 500, primero cambia el deseado; el observado cambia recién cuando el trabajador aplicó el cambio y el colector lo leyó.</p><p>Esa separación parece un detalle y es la base de todo el curso. Permite saber qué está pendiente (deseado distinto de observado), detectar cambios hechos a mano en la consola (observado distinto de deseado sin un trabajo que lo explique) y repetir un trabajo sin miedo (si ya coinciden, no hay nada que hacer). El modelo de datos completo está en el capítulo 7 y la reconciliación, en el 11.</p></div></section>
+<section><h2>La cola de trabajos y los trabajadores</h2><div class="prose"><p>Una <b>cola de trabajos</b> (<i>job queue</i>) es una lista de tareas pendientes que se guarda fuera de la memoria de cualquier programa, normalmente en una base de datos. Cada <b>trabajo</b> (<i>job</i>) dice qué hay que hacer («autorizar <code>EJMP0003A0F1</code> en <code>0/5/3</code> con Hogar 500»), en qué OLT y en qué estado está. Un <b>trabajador</b> (<i>worker</i>) es un programa que toma el siguiente trabajo, lo ejecuta y anota el resultado.</p><p>¿Por qué no hablar con la OLT directo desde la pantalla, como hacía la primera versión? Por cinco razones que el lunes de prueba dejó a la vista:</p><ol class="steps"><li><span><b>La OLT es lenta y variable.</b> Un comando puede tardar un segundo o cuarenta. La pantalla no puede quedar congelada esperando; con la cola, contesta en milisegundos «recibido, trabajo n.º 4417».</span></li><li><span><b>La OLT acepta pocas sesiones a la vez.</b> Muchas OLT admiten unas pocas sesiones de consola simultáneas. Si cada pantalla abre la suya, se agotan. Con la cola, el gestor decide cuántos trabajadores hablan con cada OLT: uno, casi siempre.</span></li><li><span><b>Las cosas fallan a la mitad.</b> Se corta la red, la OLT se reinicia, el navegador se cierra. Un trabajo en la cola sobrevive a todo eso: si el trabajador muere, el trabajo vuelve a quedar pendiente y otro lo toma.</span></li><li><span><b>Los reintentos necesitan memoria.</b> Si la OLT respondió «ocupada», hay que volver a intentar en un rato. La cola recuerda cuántas veces se intentó y cuándo toca el próximo intento; después de varios fracasos, el trabajo pasa a <b>muerto</b> (<i>dead letter</i>, carta muerta) y una persona lo revisa.</span></li><li><span><b>Todo queda registrado.</b> Cada trabajo tiene quién lo pidió, cuándo, qué se mandó y qué respondió la OLT. Irene lo pidió el primer día.</span></li></ol></div><figure class="fig fig-esquema" id="02-diagrama-3"><div class="lienzo"><svg viewBox="0 0 940 340" style="min-width:740px" role="img" aria-label="La vida de un trabajo en la cola: nace pendiente; un trabajador lo toma y pasa a en_proceso; si la OLT confirma y la lectura coincide, termina hecho; si falla algo pasajero va a reintento: vuelve a pendiente con una espera que crece; después de cinco intentos o ante un error que no se arregla esperando, pasa a muerto y espera a una persona.">
+<style>.g23-s{font-size:12px}</style>
+<defs><marker id="g23-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--muted)"/></marker><marker id="g23-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--good)"/></marker><marker id="g23-w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--warm)"/></marker></defs>
+<rect x="20" y="60" width="150" height="62" rx="31" class="caja"/><text x="95" y="87" text-anchor="middle" class="t t-b">pendiente</text><text x="95" y="106" text-anchor="middle" class="t g23-s t-m">espera su turno</text><text x="95" y="146" text-anchor="middle" class="t g23-s">≈ 3 en cola</text>
+<rect x="260" y="60" width="150" height="62" rx="31" class="c-apl"/><text x="335" y="87" text-anchor="middle" class="t t-b">en_proceso</text><text x="335" y="106" text-anchor="middle" class="t g23-s t-m">un trabajador</text><text x="335" y="146" text-anchor="middle" class="t g23-s">1 por OLT</text>
+<rect x="520" y="60" width="150" height="62" rx="31" class="caja"/><text x="595" y="87" text-anchor="middle" class="t t-b">hecho</text><text x="595" y="106" text-anchor="middle" class="t g23-s t-m">escrito y leído</text><text x="595" y="146" text-anchor="middle" class="t g23-s">≈ 300 al día</text>
+<rect x="260" y="220" width="150" height="62" rx="31" class="caja"/><text x="335" y="247" text-anchor="middle" class="t t-b">reintento</text><text x="335" y="266" text-anchor="middle" class="t g23-s t-m">espera cada vez más</text><text x="335" y="306" text-anchor="middle" class="t g23-s">≈ 12 al día</text>
+<rect x="520" y="220" width="150" height="62" rx="31" class="caja"/><text x="595" y="247" text-anchor="middle" class="t t-b">muerto</text><text x="595" y="266" text-anchor="middle" class="t g23-s t-m">lo revisa una persona</text><text x="595" y="306" text-anchor="middle" class="t g23-s">1 o 2 al día</text>
+<path d="M172 91 H258" class="ln" style="stroke-width:2" marker-end="url(#g23-fl)"/><text x="215" y="82" text-anchor="middle" class="t g23-s">lo toma</text>
+<path d="M412 91 H518" class="ln" style="stroke-width:2.4;stroke:var(--good)" marker-end="url(#g23-ok)"/><text x="465" y="82" text-anchor="middle" class="t g23-s">confirma</text>
+<path d="M385 124 V218" class="ln" style="stroke-width:2;stroke:var(--warm)" marker-end="url(#g23-w)"/><text x="393" y="176" class="t g23-s">falla pasajera</text>
+<path d="M258 251 H46 V124" class="ln" style="stroke-width:2;fill:none" marker-end="url(#g23-fl)"/><text x="120" y="244" class="t g23-s">vuelve a la fila</text>
+<path d="M412 251 H518" class="ln" style="stroke-width:2;stroke:var(--warm)" marker-end="url(#g23-w)"/><text x="465" y="242" text-anchor="middle" class="t g23-s">5.º intento</text>
+<path d="M400 112 C 470 150, 540 170, 580 218" class="ln" style="stroke-width:2;stroke:var(--warm);fill:none;stroke-dasharray:5 4" marker-end="url(#g23-w)"/><text x="418" y="204" class="t g23-s">error que no se</text><text x="418" y="220" class="t g23-s">arregla esperando</text>
+<rect x="700" y="60" width="220" height="222" rx="12" class="d-sis" style="fill-opacity:.35"/>
+<text x="716" y="88" class="t g23-s t-b">Cifras de un día normal</text>
+<text x="716" y="108" class="t g23-s">de Fibra Ejemplo con</text>
+<text x="716" y="128" class="t g23-s">las 20 OLT del inicio.</text>
+<text x="716" y="148" class="t g23-s"></text>
+<text x="716" y="168" class="t g23-s">Cada fila de la cola</text>
+<text x="716" y="188" class="t g23-s">guarda quién pidió, qué</text>
+<text x="716" y="208" class="t g23-s">se mandó, qué respondió</text>
+<text x="716" y="228" class="t g23-s">la OLT y cuántos</text>
+<text x="716" y="248" class="t g23-s">intentos lleva.</text>
+</svg></div><figcaption><b>La vida de un trabajo.</b> Cuatro estados y un desvío, con los nombres que usa la cola del esqueleto. Un trabajo nace <b><code>pendiente</code></b>. Un trabajador lo toma y pasa a <b><code>en_proceso</code></b>. Si la OLT confirma y la lectura coincide, termina <b><code>hecho</code></b>. Si falla algo que puede pasar solo (la OLT ocupada, una conexión cortada), toma el desvío del <b>reintento</b>: regresa a <code>pendiente</code> con una espera que crece con cada intento. Después de cinco intentos, o ante un error que no se arregla esperando (la serie no existe en la OLT), pasa a <b><code>muerto</code></b> y espera a una persona. Debajo de cada estado, cuántos trabajos así hay en un día normal de Fibra Ejemplo.</figcaption></figure><div class="prose"><p>Lo que la cola no resuelve sola es la repetición: si un trabajador manda los comandos, la conexión se corta antes de la respuesta y otro trabajador lo reintenta, ¿la OLT recibe la orden dos veces? Para que eso no rompa nada, cada trabajo se escribe como «que la ONT quede así», no como «agrega esto». Esa idea, la <b>idempotencia</b> (<i>idempotency</i>), tiene su propio capítulo, el 10.</p></div></section>
+<section><h2>Los <i>drivers</i>: la única pieza que sabe hablar con cada equipo</h2><div class="prose"><p>El <b><i>driver</b></i> (traductor por marca) es la única pieza del gestor que sabe con qué marca está hablando. Todas las demás le piden cosas con las mismas palabras. En el esqueleto del curso, esas palabras son los métodos de una clase de Python, <code>Driver</code>, definida en <code>gestor/drivers/base.py</code>:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">class Driver(ABC):</span>
+<span class="ln">    """La clase madre de todos los drivers. Se usa con `with`."""</span>
+<span class="ln"></span>
+<span class="ln">    capacidades: set[str] = set()      # por ejemplo {"autofind", "potencias", "netconf", "tv"}</span>
+<span class="ln"></span>
+<span class="ln">    def conectar(self): ...</span>
+<span class="ln">    def cerrar(self): ...</span>
+<span class="ln">    def listar_ont(self, puerto): ...</span>
+<span class="ln">    def listar_sin_configurar(self): ...</span>
+<span class="ln">    def autorizar(self, puerto, numero, serie, plan, descripcion=""): ...</span>
+<span class="ln">    def aplicar_plan(self, posicion, plan): ...</span>
+<span class="ln">    def cambiar_descripcion(self, posicion, descripcion): ...</span>
+<span class="ln">    def leer_potencias(self, puerto): ...</span>
+<span class="ln">    def borrar(self, posicion): ...</span>
+<span class="ln">    def leer_configuracion(self): ...</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Cada marca tiene su versión. <code>gestor/drivers/marca_a.py</code> convierte <code>autorizar("0/5/3", 9, "EJMP0003A0F1", "hogar-500")</code> en <code>ont add 0/5/3 9 sn EJMP0003A0F1 profile hogar-500</code> y lo escribe por SSH; <code>gestor/drivers/marca_b.py</code>, en una OLT de la marca B, convierte un pedido parecido para su puerto <code>1/1/3</code> en <code>onu set 1/1/3:6 serial EJMP0003B001 service-profile hogar-500</code>. Hacia el resto del gestor, las dos hablan igual: el puerto se escribe <code>marco/ranura/puerto</code> y la posición de una ONT, <code>marco/ranura/puerto/número</code> (<code>1/1/3/6</code>), aunque la marca B escriba <code>1/1/3:6</code> en su consola. El trabajador no sabe cuál de los dos está usando: le pide al registro de <i>drivers</i> «el de la OLT de este trabajo» y llama a <code>autorizar</code>.</p><p>El atributo <code>capacidades</code> responde una pregunta que va a aparecer seguido: <b>¿esta OLT puede hacer tal cosa?</b> Si la marca B no tiene una forma de listar las ONT sin configurar, su <i>driver</i> no declara <code>"autofind"</code> y el resto del gestor sabe que tiene que buscarlas de otra manera. Así ninguna otra pieza tiene que preguntar «¿es de la marca B?».</p><p>Los capítulos 3, 4 y 5 muestran las puertas por las que un <i>driver</i> puede hablar con la OLT (consola, SNMP, NETCONF y REST), y el capítulo 6 enseña a escribir uno completo y a probarlo sin una OLT real.</p></div></section>
+<section><h2>El colector: lo que sube de las OLT</h2><div class="prose"><p>Hasta aquí todo baja: del pedido a la OLT. El <b>colector</b> (<i>collector</i>) hace el viaje al revés. Cada cierto tiempo, y sin que nadie se lo pida, pregunta a cada OLT el estado de sus ONT (en línea o caídas), la <b>potencia óptica</b> (<i>optical power</i>) que recibe cada una, medida en <b>dBm</b> (decibelios referidos a un milivatio), y las alarmas activas. También escucha los avisos que la OLT manda por su cuenta cuando algo pasa.</p><p>Lo que lee va a la columna de estado observado del inventario y a una tabla de historia, para poder dibujar la potencia de Carmen de los últimos tres meses y notar si baja de −21,4 dBm hacia −27 dBm, el borde del rango de una ONT clase B+.</p><p>El colector vive aparte de los trabajadores por una razón: su ritmo es otro. Los trabajos llegan cuando alguien pide algo; el colector trabaja siempre, con un calendario (estados cada minuto, potencias cada quince) y un límite de cuántas preguntas hace a cada OLT a la vez, para no saturar su procesador. Cómo leer por SNMP está en el capítulo 4; cómo hacerlo con cientos de OLT sin que se quejen, en el 14.</p></div></section>
+<section><h2>La API, la interfaz web y la base de datos</h2><div class="prose"><p>La <b>API</b> es la única puerta de entrada al gestor. Por ella entran la interfaz web, el OSS que pide altas, el sistema de atención que consulta la potencia de una casa y cualquier script de un ingeniero. Tener una sola puerta permite revisar en un solo lugar quién puede hacer qué (capítulo 15) y validar cada pedido antes de que llegue a la cola: si la serie no tiene el formato correcto o el puerto no existe en el inventario, la API lo rechaza en el momento. En el esqueleto se escribe con <b>FastAPI</b>, un marco de trabajo (<i>framework</i>) de Python para APIs web, y el capítulo 12 la completa.</p><p>La <b>interfaz web</b> es, para el gestor, un cliente más de la API. No tiene atajos ni acceso privilegiado: aprieta «autorizar» y recibe el mismo número de seguimiento que recibiría el OSS. Eso parece una limitación y es una ventaja: todo lo que puede hacer una persona en la pantalla lo puede automatizar un programa, y al revés.</p><p>La <b>base de datos</b> guarda el inventario, la cola y la historia. En el esqueleto es <b>SQLite</b>, una base de datos completa que vive en un solo archivo (<code>gestor.db</code>) y no necesita servidor: perfecta para aprender y para las pruebas. En producción, Fibra Ejemplo usa una base relacional con servidor, por ejemplo PostgreSQL, porque varios trabajadores escriben a la vez. El diseño de bases de datos a fondo está en <a href="https://aaramirez.github.io/bases-de-datos/temario.html" target="_blank" rel="noopener">Bases de datos</a>.</p><p>Con las seis piezas sobre la mesa, ármalas tú. Fíjate en lo que pasa si dejas que la interfaz web hable directo con la OLT, como en la primera versión de Tomás.</p></div><div class="lab" id="02-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Arma la arquitectura</h3></div><p class="hint">Activa o corta cada conexión entre las piezas y aprieta «Simular un lunes»: treinta altas en diez minutos, una OLT lenta y un navegador que se cierra a la mitad. Mira cuántas altas terminan bien, cuántas quedan a medias y cuántas sesiones de consola se abren a la vez. Prueba primero la arquitectura recomendada y después conecta la interfaz web directo con la OLT.</p><style>
+[id="02-lab-1"] svg{width:100%;height:auto;display:block;background:var(--card);border-radius:8px;font-family:var(--f-display)}
+[id="02-lab-1"] .q2a-p{fill:var(--paper);stroke:var(--line);stroke-width:1.5}
+[id="02-lab-1"] .q2a-p.on{fill:var(--c-apl-s);stroke:var(--c-apl)}
+[id="02-lab-1"] .q2a-p.off{opacity:.3}
+[id="02-lab-1"] .q2a-n{fill:var(--ink);font-size:13px;font-weight:700}
+[id="02-lab-1"] .q2a-tx{fill:var(--muted);font-size:12px}
+[id="02-lab-1"] .q2a-l{stroke:var(--line);stroke-width:2;fill:none}
+[id="02-lab-1"] .q2a-l.on{stroke:var(--c-apl);stroke-width:3}
+[id="02-lab-1"] .q2a-l.mal{stroke:var(--warm);stroke-width:3;stroke-dasharray:6 4}
+[id="02-lab-1"] .q2a-sq.ok{fill:var(--good)}
+[id="02-lab-1"] .q2a-sq.medias{fill:var(--warm)}
+[id="02-lab-1"] .q2a-sq.falla{fill:var(--c-red)}
+[id="02-lab-1"] .q2a-sq.esp{fill:var(--line)}
+[id="02-lab-1"] .q2a-ses{fill:none;stroke:var(--c-red);stroke-width:2}
+[id="02-lab-1"] .q2a-lim{stroke:var(--warm);stroke-dasharray:5 4;stroke-width:1.5}
+[id="02-lab-1"] .q2a-sw{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:middle;margin-right:4px}
+</style>
+<div class="opciones">
+  <label>Cómo llega el pedido a la OLT
+    <select id="q2a-modo">
+      <option value="cola">Web → API → cola → trabajador → driver (recomendada)</option>
+      <option value="api">Web → API → driver, sin cola</option>
+      <option value="directo">Web → OLT directo (la primera versión)</option>
+    </select></label>
+  <label>Consultas de potencia de atención
+    <select id="q2a-pot">
+      <option value="inv">Se leen del inventario (las sube el colector)</option>
+      <option value="olt">Cada consulta va a la OLT</option>
+    </select></label>
+</div>
+<div class="ctls" style="margin-top:8px">
+  <label class="ctl">Trabajadores por OLT a la vez <output id="q2a-tr-o"></output><input type="range" id="q2a-tr" min="1" max="4" value="1"></label>
+  <label class="ctl" style="grid-template-columns:auto 1fr"><input type="checkbox" id="q2a-ver" checked style="grid-column:auto"> <span>El driver lee después de escribir</span></label>
+</div>
+<div class="btns" style="margin-top:8px"><button type="button" class="primary" id="q2a-sim">Simular un lunes</button></div>
+<div class="lab-desliza" style="overflow-x:auto;margin-top:8px"><svg id="q2a-svg" viewBox="0 0 640 400" style="min-width:440px" role="img" aria-label="Piezas conectadas, resultado de las treinta altas y sesiones abiertas en la OLT"></svg></div>
+<div class="legend"><span><span class="q2a-sw" style="background:var(--good)"></span>bien</span> <span><span class="q2a-sw" style="background:var(--warm)"></span>a medias</span> <span><span class="q2a-sw" style="background:var(--c-red)"></span>falló</span> <span><span class="q2a-sw" style="background:var(--line)"></span>sin simular</span></div>
+<div class="readout texto" id="q2a-out" aria-live="polite"></div></div><div class="ml"><b>En la práctica</b><p>La tentación de «un atajo» aparece en todos los equipos. Una consulta de potencia que la pantalla hace directo a la OLT porque «es solo una lectura» parece inofensiva, hasta que cuarenta agentes de atención la piden a la vez un lunes por la mañana y la OLT se queda sin sesiones para los trabajos de alta. En Fibra Ejemplo la regla quedó escrita en el README del proyecto: <b>solo los trabajadores y el colector hablan con las OLT</b>, y cada uno respeta un límite de sesiones por OLT.</p></div></section>
+<section><h2>El viaje de un alta, pieza por pieza</h2><div class="prose"><p>Sigamos ahora un alta real de punta a punta. Es el alta de Carmen (<code>OS-77120</code>) tal como la haría el gestor terminado: ONT <code>EJMP0002D214</code> en el puerto <code>0/5/3</code> de la <code>OLT-NORTE-1</code>, plan Hogar 500 + Voz.</p><ol class="steps"><li><span><b>El OSS llama a la API</b> con la orden: serie, OLT, puerto y plan.</span></li><li><span><b>La API valida</b>: la serie tiene el formato correcto, el puerto existe y tiene lugar, el plan existe. Si algo falla, contesta un error claro y nada más pasa.</span></li><li><span><b>La API escribe en el inventario</b> el estado deseado (una ONT nueva en <code>0/5/3</code>, número 5, plan <code>hogar-500-voz</code>) y <b>encola un trabajo</b>. Las dos escrituras van juntas: o se guardan ambas o ninguna.</span></li><li><span><b>La API contesta</b> «aceptado, trabajo n.º 4417». Han pasado unos milisegundos.</span></li><li><span><b>Un trabajador toma el trabajo</b> y lo marca «en curso». Es el único trabajador que está hablando con la <code>OLT-NORTE-1</code> en ese momento.</span></li><li><span><b>El trabajador pide el <i>driver</b></i> de la <code>OLT-NORTE-1</code>, que es de la marca A, y llama a <code>autorizar</code>.</span></li><li><span><b>El <i>driver</i> traduce y escribe</b>: abre la sesión SSH, espera el <i>prompt</i>, entra en modo configuración y manda los comandos de la marca A.</span></li><li><span><b>La OLT responde</b> con el <i>prompt</i> y sin mensaje de error.</span></li><li><span><b>El <i>driver</i> lee para verificar</b>: pide la lista de ONT del puerto y confirma que la 5 está con la serie y el perfil correctos.</span></li><li><span><b>El trabajador marca el trabajo «hecho»</b> y actualiza el estado observado en el inventario.</span></li><li><span><b>El gestor avisa al OSS</b> que la orden terminó. En pocos minutos, el colector lee la potencia de la ONT nueva por su cuenta y la guarda en la historia: −21,4 dBm.</span></li></ol></div><figure class="fig fig-flujo" id="02-diagrama-4"><div class="lienzo"><svg viewBox="0 0 1060 600" style="min-width:780px" role="img" aria-label="Flujo de un alta por las piezas del gestor: el OSS pide el alta a la API; la API escribe el estado deseado y el trabajo en la base de datos en una sola transacción y contesta aceptado con el número 4417, en milisegundos. Después, en segundos: el trabajador toma el trabajo, llama a autorizar en el driver de la marca A, el driver manda ont add por SSH a la OLT-NORTE-1, la OLT responde con el prompt, el driver lee las ONT del puerto para verificar, el trabajador marca el trabajo hecho y el estado observado, y el gestor avisa al OSS.">
+  <style>.g24-s{font-size:12px}</style>
+  <defs>
+    <marker id="g24-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="g24-fl-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker>
+  </defs>
+  <rect x="10" y="14" width="110" height="52" rx="10" class="caja"/><text x="65" y="45" text-anchor="middle" class="t t-b">OSS</text>
+  <rect x="150" y="14" width="110" height="52" rx="10" class="c-apl"/><text x="205" y="45" text-anchor="middle" class="t t-b">API</text>
+  <rect x="290" y="14" width="130" height="52" rx="10" class="caja"/><text x="355" y="36" text-anchor="middle" class="t t-b">Base de datos</text><text x="355" y="54" text-anchor="middle" class="t g24-s t-m">inventario y cola</text>
+  <rect x="450" y="14" width="120" height="52" rx="10" class="caja"/><text x="510" y="45" text-anchor="middle" class="t t-b">Trabajador</text>
+  <rect x="600" y="14" width="120" height="52" rx="10" class="c-apl"/><text x="660" y="36" text-anchor="middle" class="t t-b">Driver</text><text x="660" y="54" text-anchor="middle" class="t g24-s">marca A</text>
+  <rect x="750" y="14" width="130" height="52" rx="10" class="caja"/><text x="815" y="36" text-anchor="middle" class="t t-b">OLT</text><text x="815" y="54" text-anchor="middle" class="t g24-s t-m">NORTE-1</text>
+  <line x1="65" y1="66" x2="65" y2="580" class="vida"/>
+  <line x1="205" y1="66" x2="205" y2="580" class="vida"/>
+  <line x1="355" y1="66" x2="355" y2="580" class="vida"/>
+  <line x1="510" y1="66" x2="510" y2="580" class="vida"/>
+  <line x1="660" y1="66" x2="660" y2="580" class="vida"/>
+  <line x1="815" y1="66" x2="815" y2="580" class="vida"/>
+
+  <line x1="65" y1="106" x2="203" y2="106" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g24-fl-apl)"/>
+  <text x="72" y="98" class="t g24-s">① alta OS-77120</text>
+  <line x1="205" y1="146" x2="353" y2="146" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g24-fl-apl)"/>
+  <text x="212" y="138" class="t g24-s">② deseado + trabajo</text>
+  <text x="212" y="164" class="t g24-s t-m">una sola transacción</text>
+  <line x1="205" y1="196" x2="67" y2="196" class="ln s-apl ln-d" style="stroke-width:2" marker-end="url(#g24-fl-apl)"/>
+  <text x="135" y="214" text-anchor="middle" class="t g24-s">③ «aceptado, 4417»</text>
+
+  <line x1="20" y1="240" x2="900" y2="240" class="ln" style="stroke-width:1.4;stroke-dasharray:8 6"/>
+  <text x="460" y="258" text-anchor="middle" class="t t-xs t-b t-m">AQUÍ TERMINA LO QUE ESPERA QUIEN PIDE</text>
+
+  <line x1="508" y1="290" x2="357" y2="290" class="ln s-apl" style="stroke-width:2" marker-end="url(#g24-fl-apl)"/>
+  <text x="432" y="282" text-anchor="middle" class="t g24-s">④ toma el 4417</text>
+  <line x1="510" y1="330" x2="658" y2="330" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g24-fl-apl)"/>
+  <text x="518" y="322" class="t g24-s t-mono">⑤ autorizar(…)</text>
+  <line x1="660" y1="370" x2="813" y2="370" class="ln s-red" style="stroke-width:2.4" marker-end="url(#g24-fl-red)"/>
+  <text x="666" y="362" class="t g24-s t-mono k-red">⑥ ont add 0/5/3 5 …</text>
+  <line x1="815" y1="406" x2="662" y2="406" class="ln s-red" style="stroke-width:2" marker-end="url(#g24-fl-red)"/>
+  <text x="738" y="424" text-anchor="middle" class="t g24-s k-red">⑦ OLT-NORTE-1#</text>
+  <path d="M660 446 H813 M815 462 H662" class="ln s-red ln-d" style="stroke-width:2" marker-end="url(#g24-fl-red)"/>
+  <text x="666" y="440" class="t g24-s t-mono k-red">⑧ display ont info</text>
+  <line x1="508" y1="500" x2="357" y2="500" class="ln s-apl" style="stroke-width:2" marker-end="url(#g24-fl-apl)"/>
+  <text x="432" y="492" text-anchor="middle" class="t g24-s">⑨ hecho + observado</text>
+  <path d="M355 548 H67" class="ln s-apl ln-d" style="stroke-width:2" marker-end="url(#g24-fl-apl)"/>
+  <text x="210" y="540" text-anchor="middle" class="t g24-s">⑩ aviso: «4417 en línea»</text>
+
+  <g class="t t-xs t-b">
+    <path d="M935 90v130" class="ln s-apl" style="stroke-width:3"/><text x="946" y="140" class="k-apl">FASE RÁPIDA</text><text x="946" y="156" class="t-m">milisegundos</text>
+    <path d="M935 270v290" class="ln s-red" style="stroke-width:3"/><text x="946" y="390" class="k-red">FASE LENTA</text><text x="946" y="406" class="t-m">segundos, a veces</text><text x="946" y="420" class="t-m">minutos</text>
+  </g>
+</svg></div><figcaption><b>El viaje de un alta.</b> Seis participantes de izquierda a derecha: OSS, API, base de datos (inventario y cola), trabajador, <i>driver</i> de la marca A y <code>OLT-NORTE-1</code>; el tiempo corre hacia abajo. ① El OSS pide el alta; ② la API escribe el estado deseado y el trabajo en una sola transacción y ③ contesta «aceptado, n.º 4417». Esa es la fase rápida, en milisegundos. ④ El trabajador toma el trabajo; ⑤ llama a <code>autorizar</code>; ⑥ el <i>driver</i> manda <code>ont add</code> por SSH y ⑦ la OLT responde con el <i>prompt</i>; ⑧ el <i>driver</i> lee las ONT del puerto para verificar; ⑨ el trabajador marca el trabajo hecho y el estado observado. Es la fase lenta, en segundos. ⑩ El gestor avisa al OSS. A la derecha, una barra por fase con su tiempo típico.</figcaption></figure><div class="prose"><p>La línea que divide el diagrama es la idea del capítulo: <b>la fase rápida termina en la cola, y todo lo lento pasa después, del otro lado.</b> Quien pide no espera a la OLT. Míralo en movimiento y apaga una pieza a la vez para ver dónde se detiene el alta.</p></div><div class="lab" id="02-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Recorre el alta</h3></div><p class="hint">Aprieta «Autorizar» y sigue el mensaje paso a paso por la API, la cola, el trabajador, el <i>driver</i> y la OLT simulada. Después apaga una pieza (la base de datos, los trabajadores, la OLT) y vuelve a empezar: mira en qué paso se detiene el alta, qué ve quien la pidió y qué pasa cuando la pieza vuelve.</p><style>
+[id="02-lab-2"] svg{width:100%;height:auto;display:block;background:var(--card);border-radius:8px;font-family:var(--f-display)}
+[id="02-lab-2"] .q2b-p{fill:var(--paper);stroke:var(--line);stroke-width:1.5}
+[id="02-lab-2"] .q2b-p.act{fill:var(--c-apl-s);stroke:var(--c-apl);stroke-width:3}
+[id="02-lab-2"] .q2b-p.apag{fill:var(--warm-soft);stroke:var(--warm);stroke-dasharray:5 4}
+[id="02-lab-2"] .q2b-n{fill:var(--ink);font-size:13px;font-weight:700}
+[id="02-lab-2"] .q2b-s{fill:var(--muted);font-size:12px}
+[id="02-lab-2"] .q2b-f{stroke:var(--c-apl);stroke-width:3;fill:none}
+[id="02-lab-2"] .q2b-f.err{stroke:var(--warm)}
+[id="02-lab-2"] .q2b-log{margin:8px 0 0;max-height:220px;overflow:auto;padding:8px 10px;border-radius:8px;background:var(--paper);border:1px solid var(--line);font:500 .76rem/1.5 var(--f-mono);white-space:pre-wrap;color:var(--ink)}
+</style>
+<div class="opciones">
+  <label>Pieza apagada
+    <select id="q2b-apag">
+      <option value="">Ninguna: todo funciona</option>
+      <option value="bd">La base de datos</option>
+      <option value="trab">Los trabajadores</option>
+      <option value="olt">La OLT (no responde)</option>
+    </select></label>
+</div>
+<div class="btns" style="margin-top:8px">
+  <button type="button" class="primary" id="q2b-aut">Autorizar</button>
+  <button type="button" id="q2b-sig">Siguiente paso ▶</button>
+  <button type="button" id="q2b-enc" disabled>Volver a encender la pieza</button>
+</div>
+<div class="lab-desliza" style="overflow-x:auto;margin-top:8px"><svg id="q2b-svg" viewBox="0 0 660 150" style="min-width:460px" role="img" aria-label="Piezas del gestor con la que trabaja en este paso resaltada"></svg></div>
+<div class="readout texto" id="q2b-out" aria-live="polite"></div>
+<pre class="q2b-log" id="q2b-log" tabindex="0" aria-label="Registros de cada pieza"></pre></div><div class="prose"><p>Fíjate en lo que pasa al apagar los trabajadores: la API sigue aceptando altas, que esperan en la cola, y cuando un trabajador vuelve las procesa en orden. El cliente que llamó no se entera. Si en cambio se apaga la base de datos, la API no puede guardar nada y rechaza el pedido en el momento: es mejor un «no» claro que un «sí» que se pierde.</p></div></section>
+<section><h2>El esqueleto en Python</h2><div class="prose"><p>El curso trae un proyecto de Python que vas a completar capítulo a capítulo: <b><code>gestor-olt-ejemplo</code></b>. Tiene las piezas de este capítulo con nombres fijos, una OLT simulada que responde como las marcas A y B, y una batería de pruebas. Necesitas Python 3.11 o más nuevo.</p></div><figure class="fig fig-esquema" id="02-diagrama-5"><div class="lienzo"><svg viewBox="0 0 900 500" style="min-width:700px" role="img" aria-label="El esqueleto del proyecto gestor-olt-ejemplo y sus piezas: api.py es la API, cola.py y trabajador.py son la cola y los trabajadores, drivers son los traductores por marca, colector.py es el colector, modelo.py es el inventario, descubrimiento.py y reconciliacion.py son trabajos especiales, __main__.py es la línea de comandos; además planes, plantillas de TextFSM, pruebas de contrato y la OLT simulada, que hace de red y no es parte del gestor.">
+<style>.g25-s{font-size:12px}</style>
+<text x="30" y="30" class="t t-mono t-b">gestor-olt-ejemplo/</text>
+<path d="M40 46 V56 H52" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="56" y="60" class="t t-mono t-b">gestor/</text>
+<path d="M66 76 V86 H78" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="82" y="90" class="t t-mono">api.py</text>
+<path d="M138 86 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="72" width="290" height="24" rx="8" class="c-apl"/><text x="432" y="89" class="t g25-s">API</text>
+<text x="730" y="89" class="t g25-s t-m">cap. 12</text>
+<path d="M66 106 V116 H78" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="82" y="120" class="t t-mono">cola.py</text>
+<path d="M146 116 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="102" width="290" height="24" rx="8" class="c-apl"/><text x="432" y="119" class="t g25-s">cola de trabajos</text>
+<text x="730" y="119" class="t g25-s t-m">cap. 10</text>
+<path d="M66 136 V146 H78" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="82" y="150" class="t t-mono">trabajador.py</text>
+<path d="M194 146 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="132" width="290" height="24" rx="8" class="c-apl"/><text x="432" y="149" class="t g25-s">trabajadores</text>
+<text x="730" y="149" class="t g25-s t-m">cap. 10</text>
+<path d="M66 166 V176 H78" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="82" y="180" class="t t-mono t-b">drivers/</text>
+<path d="M154 176 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="162" width="290" height="24" rx="8" class="c-apl"/><text x="432" y="179" class="t g25-s">traductores por marca</text>
+<text x="730" y="179" class="t g25-s t-m">cap. 3 a 6</text>
+<path d="M66 196 V206 H78" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="82" y="210" class="t t-mono">colector.py</text>
+<path d="M178 206 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="192" width="290" height="24" rx="8" class="c-apl"/><text x="432" y="209" class="t g25-s">colector</text>
+<text x="730" y="209" class="t g25-s t-m">cap. 4 y 14</text>
+<path d="M66 226 V236 H78" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="82" y="240" class="t t-mono">modelo.py</text>
+<path d="M162 236 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="222" width="290" height="24" rx="8" class="c-apl"/><text x="432" y="239" class="t g25-s">inventario</text>
+<text x="730" y="239" class="t g25-s t-m">cap. 7</text>
+<path d="M66 256 V266 H78" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="82" y="270" class="t t-mono">descubrimiento.py</text>
+<path d="M226 266 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="252" width="290" height="24" rx="8" class="c-apl"/><text x="432" y="269" class="t g25-s">trabajo especial</text>
+<text x="730" y="269" class="t g25-s t-m">cap. 8</text>
+<path d="M66 286 V296 H78" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="82" y="300" class="t t-mono">reconciliacion.py</text>
+<path d="M226 296 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="282" width="290" height="24" rx="8" class="c-apl"/><text x="432" y="299" class="t g25-s">trabajo especial</text>
+<text x="730" y="299" class="t g25-s t-m">cap. 11</text>
+<path d="M66 316 V326 H78" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="82" y="330" class="t t-mono">__main__.py</text>
+<path d="M178 326 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="312" width="290" height="24" rx="8" class="c-apl"/><text x="432" y="329" class="t g25-s">línea de comandos</text>
+<text x="730" y="329" class="t g25-s t-m">cap. 2</text>
+<path d="M40 346 V356 H52" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="56" y="360" class="t t-mono t-b">planes/</text>
+<path d="M120 356 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="342" width="290" height="24" rx="8" class="caja"/><text x="432" y="359" class="t g25-s">plantillas de planes</text>
+<text x="730" y="359" class="t g25-s t-m">cap. 9</text>
+<path d="M40 376 V386 H52" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="56" y="390" class="t t-mono t-b">plantillas/textfsm/</text>
+<path d="M216 386 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="372" width="290" height="24" rx="8" class="caja"/><text x="432" y="389" class="t g25-s">plantillas de lectura</text>
+<text x="730" y="389" class="t g25-s t-m">cap. 3</text>
+<path d="M40 406 V416 H52" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="56" y="420" class="t t-mono t-b">tests/contrato/</text>
+<path d="M184 416 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="402" width="290" height="24" rx="8" class="caja"/><text x="432" y="419" class="t g25-s">pruebas de cada driver</text>
+<text x="730" y="419" class="t g25-s t-m">cap. 6</text>
+<path d="M40 436 V446 H52" class="ln" style="stroke-width:1.2;fill:none"/>
+<text x="56" y="450" class="t t-mono t-b">olt_simulada/</text>
+<path d="M168 446 H418" class="ln" style="stroke-width:1;stroke-dasharray:2 4"/>
+<rect x="420" y="432" width="290" height="24" rx="8" class="d-oper"/><text x="432" y="449" class="t g25-s">la red (no es el gestor)</text>
+<text x="730" y="449" class="t g25-s t-m">todo el curso</text>
+</svg></div><figcaption><b>El esqueleto y sus piezas.</b> A la izquierda, el árbol de carpetas del proyecto <code>gestor-olt-ejemplo</code>. A la derecha, la pieza de la arquitectura que vive en cada archivo, con el color de la figura 1 y el capítulo que la completa: <code>api.py</code> es la API (capítulo 12), <code>cola.py</code> y <code>trabajador.py</code> son la cola y los trabajadores (10), <code>drivers/</code> son los traductores (3 a 6), <code>colector.py</code> es el colector (14), <code>modelo.py</code> es el inventario (7), <code>descubrimiento.py</code> (8) y <code>reconciliacion.py</code> (11) son trabajos especiales. Abajo, <code>olt_simulada/</code> hace de red: no es parte del gestor.</figcaption></figure><div class="prose"><p>Lo que trae cada parte:</p><ul><li><code>olt_simulada/</code>: una OLT falsa que escucha en tu propia computadora (<code>127.0.0.1</code>) por consola SSH, SNMP, NETCONF y REST. Viene cargada con Las Acacias: la tarjeta 5 con 8 puertos, Elena, Carmen, 200 ONT autorizadas y 3 ONT sin configurar. Usuario <code>gestor</code>, clave <code>gestor123</code>.</li><li><code>README.md</code>: la referencia del proyecto, con cada comando y lo que hay que observar en cada práctica. Si un capítulo y el README no coinciden, manda el README.</li><li><code>gestor/</code>: el esqueleto. <code>modelo.py</code> (inventario en SQLite), <code>cola.py</code>, <code>trabajador.py</code>, <code>drivers/</code> (la marca A completa, la B a medio hacer), <code>colector.py</code>, <code>descubrimiento.py</code>, <code>reconciliacion.py</code>, <code>api.py</code> y <code>__main__.py</code>, la línea de comandos <code>python -m gestor</code>.</li><li><code>planes/</code>: las plantillas <code>hogar-200.yaml</code>, <code>hogar-500.yaml</code>, <code>hogar-500-voz.yaml</code> y <code>hogar-1000.yaml</code>.</li><li><code>plantillas/textfsm/</code>, <code>tests/contrato/</code>, <code>soluciones/</code> y <code>docker-compose.yml</code>, que aparecen en los capítulos 3, 6 y 16.</li></ul></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Tu primera alta con el gestor de ejemplo</h3></div><p>Vas a descargar el proyecto, levantar una OLT simulada de la marca A y dar de alta una ONT ficticia desde la línea de comandos. Todo corre en tu computadora, en <code>127.0.0.1</code>: no toca ninguna red ni equipo real. Necesitas Python 3.11 o más nuevo y dos terminales abiertas en la carpeta del proyecto.</p><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>Invoke-WebRequest https://aaramirez.github.io/gestores-de-olt/gestor-olt-ejemplo.zip -OutFile gestor-olt-ejemplo.zip</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>Expand-Archive gestor-olt-ejemplo.zip -DestinationPath .</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cd gestor-olt-ejemplo</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>py -3 -m venv .venv</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>.venv\Scripts\Activate.ps1</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m pip install -r requirements.txt</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m olt_simulada --marca A --nombre OLT-NORTE-1 --firmware A-5.2 --ssh 2201 --snmp 1161 --netconf 8301 --rest 8081</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>curl -LO https://aaramirez.github.io/gestores-de-olt/gestor-olt-ejemplo.zip</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>unzip gestor-olt-ejemplo.zip</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cd gestor-olt-ejemplo</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 -m venv .venv</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>source .venv/bin/activate</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m pip install -r requirements.txt</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m olt_simulada --marca A --nombre OLT-NORTE-1 --firmware A-5.2 --ssh 2201 --snmp 1161 --netconf 8301 --rest 8081</code><button type="button" class="copiar">Copiar</button></div></div></div><p>Si PowerShell no deja activar el entorno, corre una vez <code>Set-ExecutionPolicy -Scope CurrentUser RemoteSigned</code>. La OLT simulada queda corriendo en esa terminal: cuando está lista escribe una línea como <code>[OLT-NORTE-1] marca A, firmware A-5.2, 200 ONT y 3 sin configurar...</code>. En la segunda terminal, entra a la carpeta, activa el mismo entorno (<code>.venv\Scripts\Activate.ps1</code> en Windows, <code>source .venv/bin/activate</code> en macOS y Linux) y corre:</p><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python -m olt_simulada.control --olt 8081 conectar-ont 0/5/3 EJMP0003A0F1</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor init --borrar</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor alta --orden OS-90001 --serie EJMP0003A0F1 --olt OLT-NORTE-1 --puerto 0/5/3 --plan hogar-500 --descripcion "Casa 240"</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor -v trabajador</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor onts --olt OLT-NORTE-1 --puerto 0/5/3</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>El primer comando «enchufa» una ONT nueva en el puerto <code>0/5/3</code> de la OLT simulada, como si Jorge acabara de instalarla en la casa 240. La OLT del curso ya arranca con esa ONT esperando, así que contesta <code>ya estaba en la lista de ONT sin configurar</code>.</span></li><li><span><code>init --borrar</code> crea <code>gestor.db</code> desde cero con Las Acacias, las dos OLT del curso, los planes y tres órdenes de ejemplo.</span></li><li><span><code>alta</code> hace lo que haría la API: valida, escribe el estado deseado y encola el trabajo. Fíjate en que termina enseguida, sin hablar con la OLT.</span></li><li><span><code>trabajador</code> toma el trabajo de la cola y lo ejecuta; <code>-v</code> muestra cada comando que el <i>driver</i> escribe en la consola. Cuando la cola queda vacía, el trabajador termina solo.</span></li><li><span><code>onts</code> muestra el inventario del puerto: la ONT nueva quedó en el número 9, el primer número libre de <code>0/5/3</code>.</span></li><li><span>Corre <code>alta</code> otra vez con la misma orden y vuelve a lanzar el trabajador.</span></li></ol><p><b>Qué observar:</b> el orden de los registros es el del viaje de la figura: <code>[cli]</code> recibe la orden y <code>[cola]</code> la encola, sin ninguna línea de la OLT (ahí termina lo que ve quien la pidió); después <code>[cola]</code> entrega el trabajo al <code>[trabajador]</code> y <code>[driver A]</code> escribe <code>enable</code>, <code>screen-length 0</code>, <code>display version</code>, <code>config</code>, <code>ont add 0/5/3 9 sn EJMP0003A0F1 profile hogar-500</code> y <code>ont modify 0/5/3 9 desc "Casa 240"</code>, y vuelve a leer el puerto con <code>display ont info 0/5/3</code>; al final, <code>[cola]</code> marca el trabajo <code>hecho</code>. Entre el paso 3 y el 4 la ONT no existe en la OLT, aunque el inventario ya la quiera: deseado y observado son distintos. En el paso 6, el gestor contesta que la orden <code>OS-90001</code> ya existe y no encola nada; el capítulo 10 explica por qué eso no basta para que una repetición sea segura. Si quieres repetir la práctica desde el principio, devuelve la OLT a sus datos de fábrica con <code>python -m olt_simulada.control --olt 8081 reiniciar</code>. La solución con todos los pasos, en una base temporal, es <code>python soluciones/cap02/alta_de_punta_a_punta.py</code> (usa la serie libre <code>EJMP0003A001</code>, que también queda en el número 9). Al terminar, detén la OLT simulada con Ctrl+C.</p></div><div class="caso"><b>Un caso real</b><p>Un operador FTTH de la región tenía un gestor propio cuya pantalla abría la consola de la OLT directamente. Funcionó años, mientras eran pocos. Cuando atención al cliente empezó a usarlo para consultar potencias, las altas de los técnicos empezaron a fallar en las horas pico con un mensaje que nadie entendía: la OLT había llegado a su máximo de sesiones de consola. El arreglo no fue cambiar de OLT, sino poner una cola en el medio y un límite de una o dos sesiones por OLT, compartidas por todos los pedidos. Las consultas de potencia pasaron a leerse del inventario, que el colector mantenía al día. Las altas dejaron de fallar y las consultas se volvieron instantáneas, porque ya no esperaban a la OLT.</p></div><div class="prose"><p>La idea con la que Valentina reescribió el gestor, y con la que cierra este capítulo: <b>entre quien pide y la OLT siempre hay una cola y un traductor; así la pantalla no espera a la OLT y ninguna otra pieza depende de la marca.</b></p></div><div class="quiz"><h3>Pruébate</h3><details><summary>¿Qué papel cumple cada pieza en la analogía del restaurante?</summary><p>La API es el mesero, la cola de trabajos es el riel de comandas, los trabajadores con su <i>driver</i> son los cocineros con su especialidad, el colector revisa la despensa, el inventario es el libro de recetas y la base de datos es la libreta.</p></details><details><summary>Nombra tres razones por las que la pantalla no debe hablar directo con la OLT.</summary><p>La OLT es lenta y variable, acepta pocas sesiones a la vez, las cosas fallan a la mitad, los reintentos necesitan memoria y todo debe quedar registrado. La cola resuelve las cinco.</p></details><details><summary>¿Qué diferencia hay entre el estado deseado y el estado observado?</summary><p>El deseado es lo que el gestor quiere que haya en la OLT; el observado es lo que la OLT dijo la última vez que se le preguntó. Cuando difieren, hay un trabajo pendiente o un cambio que nadie pidió.</p></details><details><summary>¿Qué pieza es la única que sabe con qué marca está hablando, y cómo se entera el resto de lo que una marca no puede hacer?</summary><p>El <i>driver</i>. El resto lo sabe por su atributo <code>capacidades</code>, sin preguntar la marca.</p></details><details><summary>Se apagan todos los trabajadores durante diez minutos. ¿Qué pasa con las altas que llegan?</summary><p>La API las sigue aceptando y quedan pendientes en la cola. Cuando vuelve un trabajador, las procesa en orden. Quien pidió ve el trabajo «pendiente» más tiempo, pero nada se pierde.</p></details><details><summary>¿Por qué el colector no es un trabajador más?</summary><p>Porque su ritmo es otro: trabaja siempre, con un calendario propio y un límite de preguntas por OLT, mientras que los trabajos llegan cuando alguien pide algo.</p></details></div><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es una transacción en una base de datos y qué significan las letras de ACID?<small>Pista: busca «propiedades ACID transacciones».</small></li><li>¿Por qué SQLite no es buena idea cuando muchos programas escriben a la vez, y qué cambia el modo WAL?<small>Pista: busca «SQLite write-ahead logging concurrency».</small></li><li>¿Qué es un entorno virtual de Python (<code>venv</code>) y por qué conviene uno por proyecto?<small>Pista: busca «Python venv documentation».</small></li><li>¿Qué diferencia hay entre una cola en una base de datos y un intermediario de mensajes como RabbitMQ o Redis?<small>Pista: busca «database as a queue vs message broker».</small></li><li>¿Qué es la arquitectura hexagonal (puertos y adaptadores) y en qué se parece a la idea del <i>driver</i> por marca?<small>Pista: busca «ports and adapters architecture».</small></li></ol></div><div class="vids"><span>Para saber más</span><a class="vid" href="https://aaramirez.github.io/telco/30-automatizacion-de-red.html" target="_blank" rel="noopener">Automatización de red, capítulo 30 de Cómo funciona un telco <small>lectura</small></a><a class="vid" href="https://fastapi.tiangolo.com/" target="_blank" rel="noopener">Documentación de FastAPI (inglés) <small>referencia</small></a><a class="vid" href="https://www.sqlite.org/whentouse.html" target="_blank" rel="noopener">SQLite: cuándo usarlo (inglés) <small>lectura</small></a><a class="vid" href="https://aaramirez.github.io/telco/38-el-orquestador.html" target="_blank" rel="noopener">El orquestador, capítulo 38 de Cómo funciona un telco <small>lectura</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  let res=null;
+  function rnd(seed){let s=seed>>>0;return()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296;};}
+  function simular(){
+    const modo=$('#q2a-modo').value,pot=$('#q2a-pot').value,tr=+$('#q2a-tr').value,ver=$('#q2a-ver').checked;
+    const r=rnd(7),MAX=5,corte=[300,330];
+    const altas=[];for(let i=0;i<30;i++)altas.push({t:i*20,d:4+Math.floor(r()*r()*36),cierra:[5,13,22].includes(i)});
+    const consultas=[];if(pot==='olt'){for(let i=0;i<40;i++)consultas.push({t:150+Math.floor(r()*240),d:3});}
+    const ses=new Array(700).fill(0);
+    const usa=(a,b)=>{for(let t=a;t<b&&t<700;t++)ses[t]++;};
+    const libre=t=>ses[t]<MAX;
+    consultas.forEach(c=>{if(libre(c.t))usa(c.t,c.t+c.d);});
+    const out=[];let espera=0,maxEsp=0;
+    if(modo!=='cola'){
+      altas.forEach(a=>{
+        let st;
+        if(!libre(a.t)){st='falla';}
+        else{
+          usa(a.t,a.t+a.d);
+          const fin=a.t+a.d;
+          if(modo==='directo'&&a.cierra)st='medias';
+          else if(a.t<corte[1]&&fin>corte[0])st=ver?'falla':'medias';
+          else st='ok';
+        }
+        out.push(st);espera+=a.d;maxEsp=Math.max(maxEsp,a.d);
+      });
+    }else{
+      const libres=new Array(tr).fill(0);
+      altas.forEach(a=>{
+        let k=libres.indexOf(Math.min(...libres));
+        let ini=Math.max(a.t,libres[k]);
+        while(!libre(Math.min(ini,699))&&ini<699)ini++;
+        let fin=ini+a.d;
+        let st='ok';
+        if(ini<corte[1]&&fin>corte[0]){
+          if(ver){fin=corte[1]+30+a.d;st='ok';}else st='medias';
+        }
+        usa(ini,fin);libres[k]=fin;
+        out.push(st);const e=0.05;espera+=e;maxEsp=Math.max(maxEsp,e);
+      });
+    }
+    return {out,ses,modo,pot,tr,ver,espera:espera/30,maxEsp,maxSes:Math.max(...ses),MAX,nCons:consultas.length};
+  }
+  function dibujar(){
+    const modo=$('#q2a-modo').value;
+    const P={web:[20,20],api:[170,20],cola:[320,20],trab:[470,20],drv:[470,110],olt:[320,110],inv:[170,110]};
+    const nom={web:'Interfaz web',api:'API',cola:'Cola',trab:'Trabajador',drv:'Driver A',olt:'OLT-NORTE-1',inv:'Inventario'};
+    const usados={cola:['web','api','cola','trab','drv','olt','inv'],api:['web','api','drv','olt','inv'],directo:['web','olt']}[modo];
+    let h='';
+    const L=(a,b,c)=>{const[x1,y1]=P[a],[x2,y2]=P[b];h+='<line x1="'+(x1+60)+'" y1="'+(y1+20)+'" x2="'+(x2+60)+'" y2="'+(y2+20)+'" class="q2a-l '+c+'"/>';};
+    if(modo==='cola'){L('web','api','on');L('api','cola','on');L('cola','trab','on');L('trab','drv','on');L('drv','olt','on');L('api','inv','on');}
+    else if(modo==='api'){L('web','api','on');L('api','inv','on');h+='<path d="M290 40 C 420 60, 480 90, 530 110" class="q2a-l mal"/>';L('drv','olt','on');}
+    else{h+='<path d="M80 60 C 120 120, 250 130, 320 130" class="q2a-l mal"/>';}
+    Object.keys(P).forEach(k=>{const[x,y]=P[k];const on=usados.includes(k);h+='<rect x="'+x+'" y="'+y+'" width="120" height="40" rx="8" class="q2a-p '+(on?'on':'off')+'"/><text x="'+(x+60)+'" y="'+(y+25)+'" text-anchor="middle" class="q2a-n"'+(on?'':' opacity=".4"')+'>'+nom[k]+'</text>';});
+    h+='<text x="20" y="190" class="q2a-tx">Las 30 altas del lunes, en orden de llegada</text>';
+    for(let i=0;i<30;i++){const st=res?res.out[i]:'esp';h+='<rect x="'+(20+i*20)+'" y="198" width="16" height="16" rx="3" class="q2a-sq '+st+'"><title>Alta '+(i+1)+': '+st+'</title></rect>';}
+    h+='<text x="20" y="250" class="q2a-tx">Sesiones de consola abiertas en la OLT durante los diez minutos</text>';
+    const X=t=>20+t*600/700,Y=v=>380-v*12;
+    h+='<line x1="20" y1="380" x2="620" y2="380" class="q2a-l"/><line x1="20" y1="'+Y(5)+'" x2="620" y2="'+Y(5)+'" class="q2a-lim"/><text x="620" y="'+(Y(5)-5)+'" text-anchor="end" class="q2a-tx">máximo de la OLT: 5</text>';
+    h+='<rect x="'+X(300)+'" y="262" width="'+(X(330)-X(300))+'" height="118" style="fill:var(--warm-soft)"/><text x="'+(X(315))+'" y="276" text-anchor="middle" class="q2a-tx">corte</text>';
+    if(res){let d='';res.ses.forEach((v,t)=>{d+=(t?'L':'M')+X(t).toFixed(1)+' '+Y(Math.min(v,9)).toFixed(1);});h+='<path d="'+d+'" class="q2a-ses"/>';}
+    $('#q2a-svg').innerHTML=h;
+  }
+  function informar(){
+    if(!res){$('#q2a-out').innerHTML='<span>Elige una arquitectura y aprieta «Simular un lunes». A las 10:05 la red se corta 30 segundos y tres personas cierran el navegador a la mitad de un alta.</span>';return;}
+    const c=k=>res.out.filter(x=>x===k).length;
+    let h='<span class="big">'+c('ok')+' bien · '+c('medias')+' a medias · '+c('falla')+' fallaron</span>';
+    h+='<span>Espera de quien pide: '+(res.modo==='cola'?'menos de un segundo (recibe un número de seguimiento)':'en promedio '+Math.round(res.espera)+' s, y hasta '+res.maxEsp+' s')+'. Sesiones abiertas a la vez en la OLT: hasta '+res.maxSes+' de 5.</span>';
+    if(res.modo==='directo')h+='<span class="warn">Las tres altas cuyo navegador se cerró quedaron a medias: la ONT agregada sin su servicio, y nadie lo anotó.</span>';
+    if(res.modo!=='cola'&&c('falla'))h+='<span class="warn">Las que fallaron no se reintentan solas: alguien tiene que notar el error y volver a pedirlas.</span>';
+    if(res.modo==='cola'&&res.ver)h+='<span class="ok">Las altas que tocó el corte volvieron a la cola y se reintentaron; la lectura de verificación confirmó cada una.</span>';
+    if(!res.ver)h+='<span class="warn">Sin leer después de escribir, las altas que tocó el corte se dan por hechas aunque la OLT no recibió todo.</span>';
+    if(res.pot==='olt')h+='<span>Las '+res.nCons+' consultas de potencia también usan sesiones de la OLT, y compiten con las altas.</span>';
+    if(res.modo==='cola'&&res.tr>1)h+='<span>Con '+res.tr+' trabajadores por OLT la cola se vacía antes, pero se acercan al máximo de sesiones de la OLT.</span>';
+    $('#q2a-out').innerHTML=h;
+  }
+  function reset(){res=null;$('#q2a-tr-o').textContent=$('#q2a-tr').value;dibujar();informar();}
+  ['#q2a-modo','#q2a-pot','#q2a-tr','#q2a-ver'].forEach(s=>$(s).addEventListener('input',reset));
+  $('#q2a-sim').addEventListener('click',()=>{res=simular();dibujar();informar();});
+  reset();
+})();
+</script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const PZ=[['oss','OSS','quien pide'],['api','API','el mesero'],['bd','Base de datos','inventario y cola'],['trab','Trabajador','el cocinero'],['drv','Driver A','el traductor'],['olt','OLT-NORTE-1','marca A']];
+  const X={};PZ.forEach((p,i)=>X[p[0]]=10+i*108);
+  const PASOS=[
+    {de:'oss',a:'api',usa:['api'],log:'oss        POST /ordenes  alta OS-77120  EJMP0002D214  0/5/3  hogar-500-voz',e:'El OSS manda el alta a la API: serie, OLT, puerto y plan.'},
+    {de:'api',a:'bd',usa:['api','bd'],log:'api        validar: serie OK · puerto 0/5/3 existe · número 5 libre · plan OK',e:'La API valida contra el inventario: formato de la serie, que el puerto exista y tenga lugar, que el plan exista.'},
+    {de:'api',a:'bd',usa:['api','bd'],log:'api        BEGIN · deseado: ONT 0/5/3/5 hogar-500-voz · cola: trabajo 4417 pendiente · COMMIT',e:'En una sola transacción guarda el estado deseado y encola el trabajo 4417. O se guardan las dos cosas, o ninguna.'},
+    {de:'api',a:'oss',usa:['api'],log:'api        202 Aceptado  {"trabajo": 4417, "estado": "pendiente"}',e:'La API contesta «aceptado, trabajo 4417». Pasaron unos milisegundos y nadie habló con la OLT todavía. Aquí termina la espera de quien pide.'},
+    {de:'trab',a:'bd',usa:['trab','bd'],log:'trabajador toma 4417 · OLT-NORTE-1 libre · estado: en curso',e:'Un trabajador toma el trabajo. Es el único que habla con la OLT-NORTE-1 en este momento.'},
+    {de:'trab',a:'drv',usa:['trab','drv'],log:'trabajador driver de OLT-NORTE-1 = marca_a · autorizar("0/5/3", 5, "EJMP0002D214", "hogar-500-voz")',e:'El trabajador pide el driver de la OLT del trabajo (marca A) y llama a autorizar. No sabe ni le importa qué comandos va a mandar.'},
+    {de:'drv',a:'olt',usa:['drv','olt'],log:'marca_a    ssh 127.0.0.1:2201 · OLT-NORTE-1> enable · config · ont add 0/5/3 5 sn EJMP0002D214 profile hogar-500-voz',e:'El driver abre la sesión SSH, espera el prompt, entra en modo configuración y manda el comando de la marca A.'},
+    {de:'olt',a:'drv',usa:['olt','drv'],log:'olt        OLT-NORTE-1#   (sin mensaje de error)',e:'La OLT devuelve el prompt sin error. Todavía no es prueba de que todo quedó bien.'},
+    {de:'drv',a:'olt',usa:['drv','olt'],log:'marca_a    display ont info 0/5/3 → ONT 5 · EJMP0002D214 · online · hogar-500-voz ✓',e:'El driver lee para verificar: la ONT 5 está, con la serie y el perfil pedidos.'},
+    {de:'trab',a:'bd',usa:['trab','bd'],log:'trabajador 4417 hecho · observado: ONT 0/5/3/5 online hogar-500-voz',e:'El trabajador marca el trabajo hecho y guarda el estado observado. Ahora deseado y observado coinciden.'},
+    {de:'api',a:'oss',usa:['api'],log:'api        aviso al OSS: OS-77120 trabajo 4417 terminado · colector: potencia 0/5/3/5 = -21,4 dBm',e:'El gestor avisa al OSS que la orden terminó. El colector, por su cuenta, lee la potencia: −21,4 dBm.'}
+  ];
+  let paso=-1, apag='', detenido=false, log=[];
+  function caja(p,cls){const x=X[p[0]];return '<rect x="'+x+'" y="40" width="96" height="60" rx="10" class="q2b-p '+cls+'"/><text x="'+(x+48)+'" y="66" text-anchor="middle" class="q2b-n">'+p[1]+'</text><text x="'+(x+48)+'" y="86" text-anchor="middle" class="q2b-s">'+p[2]+'</text>';}
+  function dibujar(){
+    const P=PASOS[paso];let h='';
+    PZ.forEach(p=>{let c='';if(p[0]===apag)c='apag';else if(P&&P.usa.includes(p[0]))c='act';h+=caja(p,c);});
+    if(P){const x1=X[P.de]+48,x2=X[P.a]+48,y=P.de===P.a?20:(x2>x1?24:120);
+      const err=detenido;
+      h+='<path d="M'+x1+' '+(y<40?40:100)+' Q'+((x1+x2)/2)+' '+(y<40?6:146)+' '+x2+' '+(y<40?40:100)+'" class="q2b-f'+(err?' err':'')+'"/>';
+      h+='<circle cx="'+x2+'" cy="'+(y<40?40:100)+'" r="5" style="fill:'+(err?'var(--warm)':'var(--c-apl)')+'"/>';}
+    $('#q2b-svg').innerHTML=h;
+  }
+  function falla(i){
+    if(apag==='bd'&&(i===1))return {log:'api        ERROR base de datos no disponible → 503 «intenta en un momento»',e:'La API no puede leer el inventario ni guardar el trabajo. Contesta un error claro en el momento: el OSS sabe que el alta no se aceptó y la vuelve a mandar después. Nada quedó a medias.',fin:true};
+    if(apag==='trab'&&i===4)return {log:'cola       trabajo 4417 pendiente · ningún trabajador activo · la API sigue aceptando altas',e:'No hay trabajadores. El trabajo espera en la cola, pendiente, y la API sigue aceptando altas nuevas. Quien pidió ve «pendiente» más tiempo, pero nada se pierde. Vuelve a encender los trabajadores.'};
+    if(apag==='olt'&&i===6)return {log:'marca_a    ssh 127.0.0.1:2201 · sin respuesta en 30 s → trabajo 4417 en reintento (próximo intento en 30 s)',e:'La OLT no responde. El driver corta por tiempo de espera y el trabajo pasa a reintento: volverá a la fila en 30 segundos, luego en 1 minuto, luego en 2. Vuelve a encender la OLT.'};
+    return null;
+  }
+  function mostrar(){
+    dibujar();
+    $('#q2b-log').textContent=log.join('\n');$('#q2b-log').scrollTop=1e5;
+    $('#q2b-sig').disabled=paso>=PASOS.length-1||detenido||paso<0;
+  }
+  function avanzar(){
+    if(paso>=PASOS.length-1||detenido)return;
+    const i=paso+1, f=falla(i);
+    paso=i;
+    if(f){detenido=true;log.push(f.log);$('#q2b-out').innerHTML='<span class="warn">Paso '+(i+1)+' de '+PASOS.length+': se detiene aquí</span><span>'+f.e+'</span>';$('#q2b-enc').disabled=!!f.fin;if(f.fin)$('#q2b-enc').textContent='(el alta no entró: apriétala de nuevo)';}
+    else{log.push(PASOS[i].log);$('#q2b-out').innerHTML='<span class="big">Paso '+(i+1)+' de '+PASOS.length+'</span><span>'+PASOS[i].e+'</span>'+(i===PASOS.length-1?'<span class="ok">Alta completa. Prueba ahora con una pieza apagada.</span>':'');}
+    mostrar();
+  }
+  function empezar(){paso=-1;detenido=false;log=[];$('#q2b-enc').disabled=true;$('#q2b-enc').textContent='Volver a encender la pieza';avanzar();}
+  $('#q2b-aut').addEventListener('click',empezar);
+  $('#q2b-sig').addEventListener('click',avanzar);
+  $('#q2b-enc').addEventListener('click',()=>{
+    const nombre={trab:'los trabajadores',olt:'la OLT'}[apag];
+    log.push('—          vuelven '+nombre+' · el trabajo 4417 sigue desde donde quedó');
+    apag='';$('#q2b-apag').value='';detenido=false;$('#q2b-enc').disabled=true;paso--;avanzar();
+  });
+  $('#q2b-apag').addEventListener('change',()=>{apag=$('#q2b-apag').value;paso=-1;detenido=false;log=[];$('#q2b-enc').disabled=true;$('#q2b-enc').textContent='Volver a encender la pieza';$('#q2b-out').innerHTML='<span>Aprieta «Autorizar» para empezar'+(apag?' con '+$('#q2b-apag').selectedOptions[0].textContent.toLowerCase()+' apagada.':'.')+'</span>';mostrar();});
+  $('#q2b-out').innerHTML='<span>Aprieta «Autorizar» y avanza paso a paso.</span>';
+  mostrar();
+})();
+</script>
+</body>
+</html>

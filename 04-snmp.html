@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SNMP · Gestores de OLT: el software que administra la red de fibra · Gestores de OLT: el software que administra la red de fibra</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se diseña y se construye el software que administra muchas OLT de varias marcas: la arquitectura, las formas de hablar con cada equipo (consola, SNMP, NETCONF/YANG y APIs), los traductores por marca, el modelo de datos, el autodescubrimiento de ONT, las plantillas de planes, las tareas idempotentes, la reconciliación, la API hacia los demás sistemas, la seguridad, la escala y las pruebas, con Python.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="snmp">
+<header class="topbar"><a class="brand" href="index.html"><b>Gestores</b> de OLT</a><span class="eyebrow">Curso visual e interactivo · Telco</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 04 DE 16</span><h1>SNMP: leer estados y potencias, y escuchar traps</h1><p class="lede">Casi todas las OLT cuentan lo que ven por SNMP: árboles de números, índices que esconden el puerto y avisos que llegan sin pedirlos. Este capítulo muestra lo que un gestor necesita de ese protocolo: dónde está la potencia de cada ONT, cómo leer un puerto entero sin pedir dato por dato y cómo enterarse al momento de que una ONT se cayó.</p></header>
+<section><div class="prose"><p>Cuando el colector de Fibra Ejemplo leía las potencias por consola, recorrer los 8 puertos de la <code>OLT-NORTE-1</code> le llevaba casi un minuto: abrir la sesión, entrar en modo privilegiado, pedir <code>display ont optical-info</code> puerto por puerto, esperar cada <code>--More--</code> y convertir cada tabla con su plantilla. Con veinte OLT, eso ocupaba una sesión de consola de cada una durante buena parte del día, justo la sesión que necesitaban los trabajos de alta.</p><p>Tomás probó lo mismo por SNMP. La lectura de las 200 potencias de Las Acacias bajó a menos de un segundo, sin ninguna sesión de consola abierta y sin plantillas de texto: la OLT devolvía números, no tablas para personas. Y además, cuando una ONT se caía, la OLT le avisaba al gestor sin que nadie preguntara.</p><p>Hubo, claro, una trampa. El primer número que leyó para la ONT de Carmen fue <code>-2140</code>, y el índice de la fila era <code>328453</code>, que no se parece en nada a <code>0/5/3/5</code>. Este capítulo explica de dónde salen esos dos números.</p></div></section>
+<section><h2>SNMP en lo que necesita un gestor</h2><div class="prose"><p><b>SNMP</b> (<i>Simple Network Management Protocol</i>, protocolo simple de gestión de red) es el protocolo con el que casi todos los equipos de red cuentan su estado desde fines de los años ochenta. Su historia completa, los contadores de tráfico y cómo lo usa un NMS para vigilar toda la red están en el curso <a href="https://aaramirez.github.io/nms/temario.html" target="_blank" rel="noopener">NMS: la gestión de red</a> y en el capítulo 27 de <a href="https://aaramirez.github.io/telco/27-gestion-de-red.html" target="_blank" rel="noopener">Cómo funciona un telco</a>. Aquí tomamos solo lo que necesita un gestor de OLT.</p><p>Hay dos papeles. El <b>gestor SNMP</b> (<i>SNMP manager</i>) es el programa que pregunta: en nuestro caso, el colector del gestor de OLT. El <b>agente</b> (<i>agent</i>) es el programa dentro del equipo que responde: el de la OLT. Hablan por <b>UDP</b> (<i>User Datagram Protocol</i>, protocolo de datagramas de usuario): el gestor manda las preguntas al puerto 161 del agente, y el agente manda sus avisos al puerto 162 del gestor. UDP no abre una conexión ni garantiza la entrega: si un paquete se pierde, el gestor vuelve a preguntar cuando se agota su tiempo de espera.</p><p>Para un gestor de OLT, SNMP sirve para tres cosas: <b>leer</b> estados y potencias de muchas ONT rápido, <b>escuchar</b> los avisos de la OLT y, muy de vez en cuando, <b>escribir</b> algo. Las dos primeras son el centro de este capítulo; la tercera, el final.</p></div><div class="analogia"><b>Imagínalo así</b><p>Piensa en una biblioteca enorme donde cada dato está en una ficha, y cada ficha tiene una <b>signatura</b>: una dirección numérica que dice exactamente dónde está. <code>1.3.6.1.2.1.1.1.0</code> no significa nada para quien no conoce la biblioteca, pero el bibliotecario sabe que es «sección 1, estante 3, fila 6… ficha 0». El lector no puede pedir «la potencia de Carmen»: tiene que pedir la ficha por su signatura. Puede pedir una ficha, o pedir «la que sigue a esta», y así recorrer un estante entero. Y existe un <b>catálogo</b> que traduce cada signatura a un nombre que una persona entiende.</p></div><div class="prose"><p>En SNMP, la signatura es el <b>OID</b> (<i>Object Identifier</i>, identificador de objeto): una secuencia de números separados por puntos que señala un dato dentro de un árbol mundial. El catálogo es la <b>MIB</b> (<i>Management Information Base</i>, base de información de gestión): un archivo de texto que dice qué hay en cada rama, cómo se llama, de qué tipo es y en qué unidad viene. Y el árbol entero es compartido por todos los fabricantes del mundo: cada uno tiene su rama propia.</p></div></section>
+<section><h2>Las MIB del fabricante: dónde está la potencia de cada ONT</h2><div class="prose"><p>El árbol tiene ramas comunes, que todo equipo de red debería tener, y ramas privadas. Las comunes viven bajo <code>1.3.6.1.2.1</code> (llamada <code>mib-2</code>): ahí están la descripción del equipo (<code>sysDescr</code>, <code>1.3.6.1.2.1.1.1.0</code>), el tiempo desde que arrancó (<code>sysUpTime</code>, <code>.1.3.0</code>), su nombre (<code>sysName</code>, <code>.1.5.0</code>) y los contadores de cada interfaz. Ninguna rama común dice nada sobre ONT, potencias ópticas ni autorizaciones: eso es propio de cada fabricante.</p><p>Las ramas privadas viven bajo <code>1.3.6.1.4.1</code> (<code>enterprises</code>), y cada fabricante tiene su número, el <b>PEN</b> (<i>Private Enterprise Number</i>, número privado de empresa), que reparte la <b>IANA</b> (<i>Internet Assigned Numbers Authority</i>, autoridad de números asignados de Internet). Debajo de su número, cada fabricante cuelga lo que quiera, con la forma que quiera, y lo describe en sus archivos MIB. Para encontrar la potencia de una ONT en una OLT real hay que conseguir la MIB de esa marca y ese firmware, leerla y probar.</p><p>Las OLT inventadas del curso usan el número <code>32473</code>, que la <a href="https://www.rfc-editor.org/rfc/rfc5612" target="_blank" rel="noopener">RFC 5612</a> reservó para documentación y ejemplos: ningún equipo real lo usa. Debajo, la marca A tiene su rama <code>.1</code> y la marca B la suya, <code>.2</code>. La tabla de ONT de la marca A es esta:</p><div class="tbl"><table><thead><tr><th>Columna</th><th>OID (con el índice al final)</th><th>Qué es</th><th>Unidad</th></tr></thead><tbody><tr><td>1</td><td><code>1.3.6.1.4.1.32473.1.1.1.1.1.&lt;índice&gt;</code></td><td>número de serie</td><td>texto</td></tr><tr><td>2</td><td><code>….1.1.1.2.&lt;índice&gt;</code></td><td>perfil</td><td>texto</td></tr><tr><td>3</td><td><code>….1.1.1.3.&lt;índice&gt;</code></td><td>estado</td><td>1 en línea, 2 fuera de línea</td></tr><tr><td>4</td><td><code>….1.1.1.4.&lt;índice&gt;</code></td><td>potencia que recibe la ONT</td><td>centésimas de dBm</td></tr><tr><td>5</td><td><code>….1.1.1.5.&lt;índice&gt;</code></td><td>potencia que emite la ONT</td><td>centésimas de dBm</td></tr><tr><td>6</td><td><code>….1.1.1.6.&lt;índice&gt;</code></td><td>potencia que recibe la OLT de esa ONT</td><td>centésimas de dBm</td></tr><tr><td>7</td><td><code>….1.1.1.7.&lt;índice&gt;</code></td><td>descripción</td><td>texto</td></tr></tbody></table></div><p>Ese <code>-2140</code> del principio era la columna 4: <b>centésimas de dBm</b>, es decir, −21,40 dBm, la potencia de Carmen. Las MIB usan enteros porque SNMP maneja mal los decimales; cada fabricante elige su escala. La marca B guarda la potencia en <b>décimas</b> (<code>-214</code>) y en otra columna. Un <i>driver</i> que se equivoca de escala reporta una ONT a −2,1 dBm o a −214 dBm, y las dos son imposibles: otra vez, conviene validar cada valor contra un rango razonable, como el de −8 a −27 dBm de una ONT clase B+.</p></div><figure class="fig fig-esquema" id="04-diagrama-1"><div class="lienzo"><svg viewBox="0 0 1000 400" style="min-width:780px" role="img" aria-label="El árbol de OID de la raíz a la potencia de Carmen: iso 1, org 3, dod 6, internet 1; arriba la rama común mgmt 2, mib-2 1, system 1 con sysDescr, sysUpTime y sysName; abajo la rama privada private 4, enterprises 1, el número de documentación 32473, la marca A 1, la tabla de ONT, sus siete columnas y en la columna 4 la fila 328453 con el valor -2140. Debajo, quién define cada tramo: la norma, la IANA y el fabricante.">
+  <style>.g41-s{font-size:12px}</style>
+  <defs><marker id="g41-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--muted)"/></marker></defs>
+  <g class="t">
+    <rect x="10" y="170" width="70" height="44" rx="8" class="caja"/><text x="45" y="190" text-anchor="middle" class="t-b">iso</text><text x="45" y="206" text-anchor="middle" class="g41-s t-m">1</text>
+    <rect x="96" y="170" width="70" height="44" rx="8" class="caja"/><text x="131" y="190" text-anchor="middle" class="t-b">org</text><text x="131" y="206" text-anchor="middle" class="g41-s t-m">3</text>
+    <rect x="182" y="170" width="70" height="44" rx="8" class="caja"/><text x="217" y="190" text-anchor="middle" class="t-b">dod</text><text x="217" y="206" text-anchor="middle" class="g41-s t-m">6</text>
+    <rect x="268" y="170" width="84" height="44" rx="8" class="caja"/><text x="310" y="190" text-anchor="middle" class="t-b">internet</text><text x="310" y="206" text-anchor="middle" class="g41-s t-m">1</text>
+  </g>
+  <path d="M80 192H94M166 192H180M252 192H266" class="ln" style="stroke-width:1.6" marker-end="url(#g41-fl)"/>
+  <path d="M352 182 C 380 182, 380 70, 404 70 M352 202 C 380 202, 380 300, 404 300" class="ln" style="stroke-width:1.6;fill:none" marker-end="url(#g41-fl)"/>
+
+  
+  <rect x="396" y="20" width="594" height="110" rx="12" class="d-inet" style="fill-opacity:.3"/>
+  <text x="410" y="40" class="t t-xs t-b k-inet">RAMA COMÚN · 1.3.6.1.2.1 · NORMA (MIB-II)</text>
+  <rect x="408" y="50" width="84" height="44" rx="8" class="caja"/><text x="450" y="70" text-anchor="middle" class="t t-b">mgmt</text><text x="450" y="86" text-anchor="middle" class="t g41-s t-m">2</text>
+  <rect x="508" y="50" width="84" height="44" rx="8" class="caja"/><text x="550" y="70" text-anchor="middle" class="t t-b">mib-2</text><text x="550" y="86" text-anchor="middle" class="t g41-s t-m">1</text>
+  <rect x="608" y="50" width="84" height="44" rx="8" class="caja"/><text x="650" y="70" text-anchor="middle" class="t t-b">system</text><text x="650" y="86" text-anchor="middle" class="t g41-s t-m">1</text>
+  <path d="M492 72H506M592 72H606M692 72H706" class="ln" style="stroke-width:1.6" marker-end="url(#g41-fl)"/>
+  <text x="712" y="62" class="t g41-s t-mono">.1.0 sysDescr</text>
+  <text x="712" y="80" class="t g41-s t-mono">.3.0 sysUpTime</text>
+  <text x="712" y="98" class="t g41-s t-mono">.5.0 sysName</text>
+  <text x="410" y="120" class="t g41-s t-m">nada sobre ONT ni potencias ópticas</text>
+
+  
+  <rect x="396" y="146" width="594" height="234" rx="12" class="d-oper" style="fill-opacity:.3"/>
+  <text x="410" y="166" class="t t-xs t-b k-oper">RAMA PRIVADA · 1.3.6.1.4.1 · IANA REPARTE, EL FABRICANTE LLENA</text>
+  <rect x="408" y="278" width="84" height="44" rx="8" class="caja"/><text x="450" y="298" text-anchor="middle" class="t t-b">private</text><text x="450" y="314" text-anchor="middle" class="t g41-s t-m">4</text>
+  <rect x="508" y="278" width="100" height="44" rx="8" class="caja"/><text x="558" y="298" text-anchor="middle" class="t t-b">enterprises</text><text x="558" y="314" text-anchor="middle" class="t g41-s t-m">1</text>
+  <rect x="624" y="278" width="84" height="44" rx="8" class="caja"/><text x="666" y="298" text-anchor="middle" class="t t-b">32473</text><text x="666" y="314" text-anchor="middle" class="t g41-s t-m">RFC 5612</text>
+  <rect x="724" y="278" width="84" height="44" rx="8" class="c-apl"/><text x="766" y="298" text-anchor="middle" class="t t-b">marca A</text><text x="766" y="314" text-anchor="middle" class="t g41-s">1</text>
+  <path d="M492 300H506M608 300H622M708 300H722" class="ln" style="stroke-width:1.6" marker-end="url(#g41-fl)"/>
+  <path d="M808 290 C 830 290, 820 214, 840 214" class="ln" style="stroke-width:1.6;fill:none" marker-end="url(#g41-fl)"/>
+  <rect x="842" y="180" width="140" height="190" rx="8" class="caja"/>
+  <text x="852" y="200" class="t g41-s t-b">tabla de ONT .1.1.1</text>
+  <text x="852" y="220" class="t g41-s t-mono">.1 serie</text>
+  <text x="852" y="238" class="t g41-s t-mono">.2 perfil</text>
+  <text x="852" y="256" class="t g41-s t-mono">.3 estado</text>
+  <text x="852" y="274" class="t g41-s t-mono k-apl t-b">.4 rx ONT</text>
+  <text x="852" y="292" class="t g41-s t-mono">.5 tx ONT</text>
+  <text x="852" y="310" class="t g41-s t-mono">.6 rx en OLT</text>
+  <text x="852" y="328" class="t g41-s t-mono">.7 descripción</text>
+  <text x="852" y="352" class="t g41-s t-mono k-apl">.328453 = -2140</text>
+  <text x="410" y="202" class="t g41-s">la potencia de Carmen:</text>
+  <text x="410" y="222" class="t g41-s t-mono t-b">1.3.6.1.4.1.32473.1.1.1.1.4.328453</text>
+  <text x="410" y="244" class="t g41-s t-m">valor −2140 = −21,40 dBm</text>
+  <text x="410" y="362" class="t g41-s t-m">cada marca tiene su número y su forma</text>
+</svg></div><figcaption><b>El árbol de OID, de la raíz a la potencia de Carmen.</b> De izquierda a derecha, cada nodo con su número y su nombre: <code>iso (1)</code>, <code>org (3)</code>, <code>dod (6)</code>, <code>internet (1)</code>. Ahí el árbol se abre en dos ramas. Arriba, la común: <code>mgmt (2)</code>, <code>mib-2 (1)</code>, <code>system (1)</code> con <code>sysDescr</code>, <code>sysUpTime</code> y <code>sysName</code>. Abajo, la privada: <code>private (4)</code>, <code>enterprises (1)</code>, el número de documentación <code>32473</code>, la marca A <code>(1)</code>, la tabla de ONT, sus siete columnas y, en la columna 4, la fila <code>328453</code> con el valor <code>-2140</code>. Debajo de cada tramo, quién lo define: la norma, la IANA y el fabricante.</figcaption></figure></section>
+<section><h2>Índices que esconden marco, ranura, puerto y ONT</h2><div class="prose"><p>El último número del OID es el <b>índice</b> (<i>index</i>) de la fila: dice de qué ONT es el dato. Y cada fabricante inventa cómo convertir la posición de la ONT en un solo número. La marca A del curso usa una idea muy común: guardar cada parte de la posición en un <b>byte</b> (8 bits) de un número de 32 bits.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">índice = marco × 2^24 + ranura × 2^16 + puerto × 2^8 + ont</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Para Carmen, en <code>0/5/3/5</code>: 0 × 16.777.216 + 5 × 65.536 + 3 × 256 + 5 = <b>328.453</b>. Para Elena, en <code>0/5/3/1</code>, es 328.449. Escrito en hexadecimal se ve mejor la idea: <code>328453</code> es <code>0x00050305</code>, y cada par de cifras es un pedazo de la posición: <code>00</code>, <code>05</code>, <code>03</code>, <code>05</code>.</p><p>Decodificar es la operación inversa: dividir y quedarse con el resto, o desplazar bits.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">def posicion_marca_a(indice):</span>
+<span class="ln">    return (indice &gt;&gt; 24, (indice &gt;&gt; 16) &amp; 0xFF, (indice &gt;&gt; 8) &amp; 0xFF, indice &amp; 0xFF)</span>
+<span class="ln"></span>
+<span class="ln">posicion_marca_a(328453)   # (0, 5, 3, 5)</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>La marca B usa otra regla, decimal: <code>índice = ranura × 1000 + puerto × 100 + ont</code>. La ONT 5 del puerto <code>1/1/3</code> es la fila 1305. Es más fácil de leer a ojo y tiene una trampa: deja solo cien lugares por puerto. La ONT 101 del puerto 3 (1.000 + 300 + 101 = 1.401) tendría el mismo índice que la ONT 1 del puerto 4 (1.000 + 400 + 1 = 1.401). Muchas OLT GPON admiten hasta 128 ONT por puerto; si un operador llega a eso con un esquema así, dos ONT comparten fila. Otras marcas reales usan el índice de la interfaz del puerto más el número de ONT como dos números separados al final del OID. Por eso el decodificador vive en el <i>driver</i>: <b>el índice es una dirección, y cada marca la escribe a su manera</b>.</p></div><figure class="fig fig-esquema" id="04-diagrama-2"><div class="lienzo"><svg viewBox="0 0 940 380" style="min-width:740px" role="img" aria-label="Dos maneras de esconder una posición en un número. Marca A: el índice 328453 en hexadecimal 00 05 03 05, un byte por parte: marco 0, ranura 5, puerto 3, ONT 5. Marca B: el índice 1305 en cifras decimales: ranura 1, puerto 3, ONT 05. A la derecha, la trampa de la marca B: la ONT 101 del puerto 3 y la ONT 1 del puerto 4 caen en el mismo índice, 1401.">
+  <style>.g42-s{font-size:12px}.g42-g{font-size:22px}</style>
+  <defs><marker id="g42-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker></defs>
+  <text x="20" y="32" class="t t-b">Marca A · un byte por parte</text>
+  <text x="20" y="54" class="t g42-s t-m">índice = marco·2²⁴ + ranura·2¹⁶ + puerto·2⁸ + ont</text>
+  <text x="20" y="96" class="t t-mono t-b" style="font-size:22px">328453</text>
+  <text x="130" y="96" class="t t-m">=</text>
+  <g class="t t-mono t-b" style="font-size:20px">
+    <rect x="160" y="70" width="70" height="38" rx="6" class="caja"/><text x="195" y="97" text-anchor="middle">00</text>
+    <rect x="240" y="70" width="70" height="38" rx="6" class="c-apl"/><text x="275" y="97" text-anchor="middle">05</text>
+    <rect x="320" y="70" width="70" height="38" rx="6" class="c-apl"/><text x="355" y="97" text-anchor="middle">03</text>
+    <rect x="400" y="70" width="70" height="38" rx="6" class="c-apl"/><text x="435" y="97" text-anchor="middle">05</text>
+  </g>
+  <text x="480" y="96" class="t g42-s t-m">hexadecimal</text>
+  <path d="M195 110V136M275 110V136M355 110V136M435 110V136" class="ln s-apl" style="stroke-width:1.6" marker-end="url(#g42-fl)"/>
+  <g class="t g42-s" text-anchor="middle"><text x="195" y="154">marco 0</text><text x="275" y="154">ranura 5</text><text x="355" y="154">puerto 3</text><text x="435" y="154">ONT 5</text></g>
+  <text x="315" y="176" text-anchor="middle" class="t t-b">0/5/3/5 · Carmen</text>
+
+  <line x1="20" y1="196" x2="600" y2="196" class="ln" style="stroke-width:1"/>
+  <text x="20" y="226" class="t t-b">Marca B · cifras decimales</text>
+  <text x="20" y="248" class="t g42-s t-m">índice = ranura·1000 + puerto·100 + ont</text>
+  <text x="20" y="292" class="t t-mono t-b" style="font-size:22px">1305</text>
+  <text x="100" y="292" class="t t-m">=</text>
+  <g class="t t-mono t-b" style="font-size:20px">
+    <rect x="160" y="266" width="50" height="38" rx="6" class="c-apl"/><text x="185" y="293" text-anchor="middle">1</text>
+    <rect x="220" y="266" width="50" height="38" rx="6" class="c-apl"/><text x="245" y="293" text-anchor="middle">3</text>
+    <rect x="280" y="266" width="70" height="38" rx="6" class="c-apl"/><text x="315" y="293" text-anchor="middle">05</text>
+  </g>
+  <path d="M185 306V330M245 306V330M315 306V330" class="ln s-apl" style="stroke-width:1.6" marker-end="url(#g42-fl)"/>
+  <g class="t g42-s" text-anchor="middle"><text x="185" y="348">ranura 1</text><text x="245" y="348">puerto 3</text><text x="315" y="348">ONT 5</text></g>
+  <text x="440" y="300" class="t t-b">1/1/3:5</text>
+
+  <rect x="630" y="214" width="296" height="150" rx="12" class="d-oper" style="fill-opacity:.35"/>
+  <text x="646" y="238" class="t t-xs t-b" style="fill:var(--warm)">LA TRAMPA DE LA MARCA B</text>
+  <text x="646" y="264" class="t g42-s">ONT 101 del puerto 3:</text>
+  <text x="646" y="282" class="t g42-s t-mono">1000 + 300 + 101 = 1401</text>
+  <text x="646" y="306" class="t g42-s">ONT 1 del puerto 4:</text>
+  <text x="646" y="324" class="t g42-s t-mono">1000 + 400 + 1 = 1401</text>
+  <text x="646" y="350" class="t g42-s" style="fill:var(--warm)">dos ONT, una sola fila</text>
+  <text x="646" y="40" class="t g42-s t-m">Decodificar es la operación</text>
+  <text x="646" y="58" class="t g42-s t-m">inversa, y solo el driver</text>
+  <text x="646" y="76" class="t g42-s t-m">de cada marca sabe hacerla.</text>
+</svg></div><figcaption><b>Dos maneras de esconder una posición en un número.</b> Arriba, la marca A: el índice <code>328453</code> en hexadecimal (<code>00 05 03 05</code>), dividido en cuatro bytes con una flecha de cada byte a su parte de la posición: marco 0, ranura 5, puerto 3, ONT 5. Abajo, la marca B: el índice <code>1305</code> dividido en cifras decimales: ranura 1, puerto 3, ONT 05. A la derecha, la trampa de la marca B: la ONT 101 del puerto 3 y la ONT 1 del puerto 4 caen en el mismo índice, 1401.</figcaption></figure><div class="prose"><p>Prueba el explorador: recorre el árbol de la OLT simulada hasta encontrar la potencia de una ONT, y después decodifica el índice de cualquier fila en las dos marcas.</p></div><div class="lab" id="04-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Explorador de MIB</h3></div><p class="hint">Navega el árbol SNMP de la <code>OLT-NORTE-1</code> simulada rama por rama, desde <code>iso</code> hasta la tabla de ONT, y encuentra la potencia que recibe la ONT de Carmen. Después usa el decodificador: escribe un índice o mueve marco, ranura, puerto y ONT, y mira cómo queda el número en la marca A y en la marca B.</p><style>
+[id="04-lab-1"] .q4a-ruta{font:600 .8rem var(--f-mono);color:var(--accent);word-break:break-all;padding:6px 8px;background:var(--paper);border-radius:6px}
+[id="04-lab-1"] .q4a-hijos{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr));gap:6px;margin:8px 0}
+[id="04-lab-1"] .q4a-hijos button{text-align:left;padding:7px 9px;border-radius:8px;font:500 .82rem var(--f-body)}
+[id="04-lab-1"] .q4a-hijos button b{font-family:var(--f-mono)}
+[id="04-lab-1"] .q4a-hijos button.hoja{border-color:var(--c-apl)}
+[id="04-lab-1"] h4{margin:16px 0 6px;font:700 .95rem var(--f-display)}
+[id="04-lab-1"] .q4a-bytes{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+[id="04-lab-1"] .q4a-b{display:grid;justify-items:center;padding:6px 8px;border-radius:8px;background:var(--c-apl-s);border:1px solid var(--c-apl);min-width:64px}
+[id="04-lab-1"] .q4a-b span:first-child{font:700 1.05rem var(--f-mono)}
+[id="04-lab-1"] .q4a-b span:last-child{font:500 .72rem var(--f-display);color:var(--muted)}
+[id="04-lab-1"] input[type=number]{font:500 .95rem var(--f-mono);padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);width:100%;box-sizing:border-box}
+</style>
+<div class="q4a-ruta" id="q4a-ruta" aria-live="polite"></div>
+<div class="btns" style="margin-top:6px"><button type="button" id="q4a-arriba">▲ Subir una rama</button><button type="button" id="q4a-raiz">Volver a la raíz</button></div>
+<div class="q4a-hijos" id="q4a-hijos" role="group" aria-label="Ramas debajo de esta"></div>
+<div class="readout texto" id="q4a-out" aria-live="polite"></div>
+<h4>Decodificador de índices</h4>
+<div class="opciones">
+  <label>Índice de la fila <input type="number" id="q4a-idx" value="328453" min="0"></label>
+  <label>Leerlo como
+    <select id="q4a-marca"><option value="A">marca A (un byte por parte)</option><option value="B">marca B (ranura·1000 + puerto·100 + ont)</option></select></label>
+</div>
+<div class="ctls" style="margin-top:8px">
+  <label class="ctl">Marco <output id="q4a-m-o"></output><input type="range" id="q4a-m" min="0" max="1" value="0"></label>
+  <label class="ctl">Ranura <output id="q4a-r-o"></output><input type="range" id="q4a-r" min="0" max="9" value="5"></label>
+  <label class="ctl">Puerto <output id="q4a-p-o"></output><input type="range" id="q4a-p" min="0" max="15" value="3"></label>
+  <label class="ctl">ONT <output id="q4a-o-o"></output><input type="range" id="q4a-o" min="1" max="128" value="5"></label>
+</div>
+<div class="q4a-bytes" id="q4a-bytes"></div>
+<div class="readout texto" id="q4a-dec" aria-live="polite"></div></div></section>
+<section><h2><code>get</code>, <code>walk</code> y <code>bulkwalk</code>: cuánto cuesta leer un puerto</h2><div class="prose"><p>El gestor SNMP tiene tres formas de pedir datos, y la diferencia entre ellas es la diferencia entre un colector que funciona y uno que satura la OLT.</p><ul><li><b><code>get</code></b> (pedido <code>GetRequest</code>): «dame el valor de este OID exacto». Sirve cuando sabes qué fila quieres, como la potencia de Carmen.</li><li><b><code>walk</code></b> (recorrido con <code>GetNextRequest</code>): «dame el que sigue a este». El gestor empieza en el comienzo de una columna y pide el siguiente, y el siguiente, hasta salirse de la columna. Recorre la tabla sin saber de antemano qué índices existen, que es lo normal: no sabes qué ONT hay en un puerto hasta preguntarlo. El costo es <b>una ida y vuelta por cada valor</b>.</li><li><b><code>bulkwalk</code></b> (recorrido con <code>GetBulkRequest</code>, que llegó con SNMPv2c): «dame los próximos <i>N</i> que siguen a este». El parámetro <i>N</i> se llama <code>max-repetitions</code>. Con <i>N</i> = 25, un pedido trae 25 filas. El costo baja a <b>una ida y vuelta por cada 25 valores</b>.</li></ul><p>Haz la cuenta con un puerto lleno: 64 ONT y dos columnas (estado y potencia) son 128 valores. Con <code>walk</code>, son 128 pedidos más uno final para descubrir que la columna terminó: unos 130 viajes de ida y vuelta. Si cada uno tarda 20 milisegundos, son 2,6 segundos. Con <code>bulkwalk</code> y <code>max-repetitions</code> de 25, son 6 pedidos y unos 0,12 segundos. Para 48 OLT con 8 puertos cada una, la diferencia es entre minutos y segundos, y entre una OLT tranquila y una ocupada contestando paquetes.</p><p><code>bulkwalk</code> no es gratis: cada respuesta es más grande, y el agente tiene que juntar las 25 filas antes de contestar. Una respuesta que no entra en un paquete UDP se parte en fragmentos o el agente contesta con un error de «demasiado grande» (<code>tooBig</code>). Por eso <code>max-repetitions</code> se elige: entre 10 y 50 suele ser razonable, y algunas OLT tienen un límite propio.</p><p>Hay un truco más, que usa el colector del curso: <b>empezar el recorrido a mitad de columna</b>. Como el índice de la marca A ordena las filas por marco, ranura y puerto, todas las ONT del puerto <code>0/5/3</code> están entre los índices 328.448 y 328.703. Si el <code>bulkwalk</code> empieza en <code>….1.1.1.4.328448</code> y se detiene al pasar el 328.703, lee solo ese puerto, no las 200 ONT de la OLT.</p></div><figure class="fig fig-flujo" id="04-diagrama-3"><div class="lienzo"><svg viewBox="0 0 940 600" style="min-width:740px" role="img" aria-label="Tres formas de preguntar por SNMP entre el colector y el agente de la OLT. Get: un GetRequest por la potencia de Carmen y la respuesta -2140. Walk: GetNext desde el comienzo de la columna, la fila de la ONT 1, GetNext desde esa fila, la ONT 2, y así una ida y vuelta por fila hasta una respuesta de otra columna que marca el fin. Bulkwalk: un GetBulk con max-repetitions 25 y una respuesta con 25 filas. A la derecha, el costo para 64 ONT por columna: 64 pedidos sueltos, unas 65 idas y vueltas con walk y 3 con bulkwalk.">
+  <style>.g43-s{font-size:12px}</style>
+  <defs>
+    <marker id="g43-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+  </defs>
+  <rect x="120" y="14" width="190" height="48" rx="10" class="c-apl"/><text x="215" y="43" text-anchor="middle" class="t t-b">Colector (gestor SNMP)</text>
+  <rect x="500" y="14" width="190" height="48" rx="10" class="caja"/><text x="595" y="43" text-anchor="middle" class="t t-b">Agente de la OLT</text>
+  <line x1="215" y1="62" x2="215" y2="580" class="vida"/>
+  <line x1="595" y1="62" x2="595" y2="580" class="vida"/>
+
+  <text x="14" y="96" class="t t-xs t-b k-apl">GET</text>
+  <line x1="215" y1="104" x2="593" y2="104" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g43-a)"/>
+  <text x="226" y="96" class="t g43-s t-mono">① GetRequest …1.1.1.4.328453</text>
+  <line x1="595" y1="136" x2="217" y2="136" class="ln s-apl" style="stroke-width:2" marker-end="url(#g43-a)"/>
+  <text x="405" y="154" text-anchor="middle" class="t g43-s t-mono">② = -2140</text>
+
+  <line x1="10" y1="174" x2="700" y2="174" class="ln" style="stroke-width:1;stroke-dasharray:4 4"/>
+  <text x="14" y="200" class="t t-xs t-b k-apl">WALK</text>
+  <line x1="215" y1="210" x2="593" y2="210" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g43-a)"/>
+  <text x="226" y="202" class="t g43-s t-mono">③ GetNext …1.1.1.4</text>
+  <line x1="595" y1="238" x2="217" y2="238" class="ln s-apl" style="stroke-width:2" marker-end="url(#g43-a)"/>
+  <text x="405" y="254" text-anchor="middle" class="t g43-s t-mono">④ .4.327681 = -2210 (0/5/0/1)</text>
+  <line x1="215" y1="276" x2="593" y2="276" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g43-a)"/>
+  <text x="226" y="268" class="t g43-s t-mono">⑤ GetNext …4.327681</text>
+  <line x1="595" y1="304" x2="217" y2="304" class="ln s-apl" style="stroke-width:2" marker-end="url(#g43-a)"/>
+  <text x="405" y="320" text-anchor="middle" class="t g43-s t-mono">⑥ .4.327682 = -2047</text>
+  <text x="405" y="346" text-anchor="middle" class="t g43-s t-m">… una ida y vuelta por fila …</text>
+  <line x1="595" y1="370" x2="217" y2="370" class="ln s-apl ln-d" style="stroke-width:2" marker-end="url(#g43-a)"/>
+  <text x="405" y="388" text-anchor="middle" class="t g43-s">⑦ ya es la columna 5: fin del recorrido</text>
+
+  <line x1="10" y1="410" x2="700" y2="410" class="ln" style="stroke-width:1;stroke-dasharray:4 4"/>
+  <text x="14" y="436" class="t t-xs t-b k-apl">BULKWALK</text>
+  <line x1="215" y1="448" x2="593" y2="448" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g43-a)"/>
+  <text x="226" y="440" class="t g43-s t-mono">⑧ GetBulk max-repetitions=25</text>
+  <rect x="240" y="474" width="330" height="70" rx="6" class="c-apl" style="fill-opacity:.4"/>
+  <line x1="595" y1="510" x2="217" y2="510" class="ln s-apl" style="stroke-width:4" marker-end="url(#g43-a)"/>
+  <text x="405" y="494" text-anchor="middle" class="t g43-s">⑨ 25 filas en una sola respuesta</text>
+  <text x="405" y="534" text-anchor="middle" class="t g43-s t-m">respuesta más grande; ojo con tooBig</text>
+
+  <g class="t">
+    <rect x="730" y="80" width="196" height="80" rx="10" class="caja"/><text x="744" y="104" class="t-b">get</text><text x="744" y="124" class="g43-s">1 ida y vuelta por valor</text><text x="744" y="144" class="g43-s t-m">64 ONT = 64 pedidos</text>
+    <rect x="730" y="196" width="196" height="80" rx="10" class="caja"/><text x="744" y="220" class="t-b">walk</text><text x="744" y="240" class="g43-s">1 por fila + 1 al final</text><text x="744" y="260" class="g43-s t-m">64 ONT = 65 por columna</text>
+    <rect x="730" y="432" width="196" height="80" rx="10" class="c-apl"/><text x="744" y="456" class="t-b">bulkwalk (25)</text><text x="744" y="476" class="g43-s">1 por cada 25 filas</text><text x="744" y="496" class="g43-s">64 ONT = 3 por columna</text>
+  </g>
+</svg></div><figcaption><b>Tres formas de preguntar.</b> Dos participantes, el colector y el agente SNMP de la OLT; el tiempo corre hacia abajo, en tres bloques. En el primero, <code>get</code>: ① un <code>GetRequest</code> por la potencia de Carmen y ② la respuesta <code>-2140</code>. En el segundo, <code>walk</code>: ③ <code>GetNext</code> desde el comienzo de la columna, ④ la fila de la ONT 1, ⑤ <code>GetNext</code> desde esa fila, ⑥ la ONT 2, y así, una ida y vuelta por fila, hasta ⑦ una respuesta que ya es de otra columna y marca el fin. En el tercero, <code>bulkwalk</code>: ⑧ un <code>GetBulk</code> con <code>max-repetitions</code> 25 y ⑨ una respuesta con 25 filas. A la derecha, cuántas idas y vueltas cuesta leer 64 ONT con cada uno: 64 pedidos sueltos, unas 65 con <code>walk</code> y 3 con <code>bulkwalk</code>, por cada columna.</figcaption></figure><div class="lab" id="04-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3><i>Walk</i> o <i>bulkwalk</i></h3></div><p class="hint">Lee un puerto de 64 ONT con cada método y mira cuántos paquetes viajan y cuánto tarda. Mueve el número de ONT, las columnas que lees, el tiempo de ida y vuelta de la red y el <code>max-repetitions</code>. Activa «recorrer toda la columna» para ver cuánto cuesta no empezar en el índice del puerto.</p><style>
+[id="04-lab-2"] svg{width:100%;height:auto;display:block;background:var(--card);border-radius:8px;font-family:var(--f-display)}
+[id="04-lab-2"] .q4b-tx{fill:var(--ink);font-size:13px;font-weight:600}
+[id="04-lab-2"] .q4b-m{fill:var(--muted);font-size:12px}
+[id="04-lab-2"] .q4b-bar{fill:var(--line)}
+[id="04-lab-2"] .q4b-bar.bulk{fill:var(--c-apl)}
+[id="04-lab-2"] .q4b-bar.walk{fill:var(--c-tra)}
+[id="04-lab-2"] .q4b-bar.get{fill:var(--c-enl)}
+</style>
+<div class="ctls">
+  <label class="ctl">ONT en el puerto <output id="q4b-n-o"></output><input type="range" id="q4b-n" min="8" max="128" step="8" value="64"></label>
+  <label class="ctl">Columnas que lees <output id="q4b-c-o"></output><input type="range" id="q4b-c" min="1" max="7" value="2"></label>
+  <label class="ctl">Ida y vuelta de la red (ms) <output id="q4b-r-o"></output><input type="range" id="q4b-r" min="1" max="200" value="20"></label>
+  <label class="ctl">max-repetitions del bulkwalk <output id="q4b-x-o"></output><input type="range" id="q4b-x" min="1" max="100" value="25"></label>
+</div>
+<div class="opciones" style="margin-top:8px">
+  <label>Dónde empieza el recorrido
+    <select id="q4b-ini"><option value="p">En el índice del puerto (solo esas ONT)</option><option value="t">Al comienzo de la columna (las 200 ONT de la OLT)</option></select></label>
+</div>
+<div class="lab-desliza" style="overflow-x:auto;margin-top:8px"><svg id="q4b-svg" viewBox="0 0 640 230" style="min-width:420px" role="img" aria-label="Paquetes y tiempo de cada método"></svg></div>
+<div class="readout texto" id="q4b-out" aria-live="polite"></div></div></section>
+<section><h2><i>Traps</i>: la OLT avisa sin que le pregunten</h2><div class="prose"><p>Hasta aquí el gestor pregunta. Pero hay cosas que no pueden esperar al próximo recorrido del colector: una ONT que se apaga, una ONT nueva que aparece sin configurar. Para eso existe el <b><i>trap</b></i> (trampa, aviso): un mensaje que el agente de la OLT manda <b>por su cuenta</b> al puerto 162 del gestor, en el momento en que algo pasa.</p><p>Un <i>trap</i> lleva su propio OID, que dice qué pasó, y una lista de valores con los detalles. En la marca A del curso hay dos:</p><div class="tbl"><table><thead><tr><th><i>Trap</i></th><th>OID</th><th>Lleva</th></tr></thead><tbody><tr><td>ONT caída</td><td><code>1.3.6.1.4.1.32473.1.2.0.1</code></td><td>la serie (columna 1) y el estado nuevo (columna 3), con el índice de la ONT</td></tr><tr><td>ONT sin configurar</td><td><code>1.3.6.1.4.1.32473.1.2.0.2</code></td><td>el índice del puerto y la serie de la ONT nueva</td></tr></tbody></table></div><p>Con el <i>trap</i> de «ONT sin configurar», el gestor no tiene que sondear cada puerto cada minuto para descubrir las ONT nuevas: la OLT le avisa cuando Jorge enchufa una. El capítulo 8 lo usa para el autodescubrimiento.</p><p>Los <i>traps</i> tienen dos debilidades que el gestor tiene que cubrir:</p><ol class="steps"><li><span><b>Viajan por UDP y nadie confirma.</b> Si el paquete se pierde (una red congestionada, el gestor reiniciándose), el aviso se pierde y la OLT no se entera. SNMPv2c agregó el <b>INFORM</b>, un aviso que el gestor sí confirma y que el agente reintenta si no recibe respuesta, pero no todas las OLT lo ofrecen.</span></li><li><span><b>Pueden llegar en avalancha.</b> Cuando se corta la luz en un barrio, cientos de ONT avisan su último suspiro a la vez y la OLT manda cientos de <i>traps</i> en segundos. El receptor tiene que aguantarlos sin perderlos y sin tumbar al resto del gestor.</span></li></ol><p>Por eso la regla es usar los dos caminos: <b>los <i>traps</i> para enterarse rápido, y un sondeo periódico para no depender de ellos</b>. Si un <i>trap</i> se perdió, el siguiente recorrido del colector encuentra la diferencia.</p></div><figure class="fig fig-flujo" id="04-diagrama-4"><div class="lienzo"><svg viewBox="0 0 960 470" style="min-width:760px" role="img" aria-label="Flujo de un trap: la ONT de Carmen deja de responder; la OLT-NORTE-1 detecta la pérdida en pocos segundos y manda un trap SNMPv2c al puerto del gestor con el OID de ONT caída, la serie y el estado 2; el receptor decodifica el índice 328453 en 0/5/3/5 y actualiza el estado observado del inventario; minutos después el sondeo del colector confirma el estado.">
+  <style>.g44-s{font-size:12px}</style>
+  <defs><symbol id="g44i-base" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.5"/><path d="M4.5 5.5v13c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-13M4.5 12c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5"/></g></symbol><symbol id="g44i-olt" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="1.5"/><path d="M6 10h3M6 14h3M12 10h.01M15 10h.01M18 10h.01M12 14h.01M15 14h.01M18 14h.01"/></g></symbol><symbol id="g44i-ont" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="10" rx="1.6"/><path d="M8 12h.01M11 12h.01M14 12h.01"/><path d="M12 18v3.5"/><circle cx="12" cy="4.5" r="1.6"/></g></symbol><symbol id="g44i-servidor" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/><path d="M8 6.5h.01M8 17.5h.01M12 6.5h5M12 17.5h5"/></g></symbol>
+    <marker id="g44-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="g44-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-fis)"/></marker>
+  </defs>
+  <rect x="14" y="14" width="140" height="52" rx="10" class="caja"/><use href="#g44i-ont" x="22" y="26" width="28" height="28" class="ico"/><text x="58" y="36" class="t t-b">ONT</text><text x="58" y="54" class="t g44-s t-m">0/5/3/5</text>
+  <rect x="210" y="14" width="160" height="52" rx="10" class="caja"/><use href="#g44i-olt" x="218" y="26" width="28" height="28" class="ico"/><text x="254" y="36" class="t t-b">OLT-NORTE-1</text><text x="254" y="54" class="t g44-s t-m">agente SNMP</text>
+  <rect x="430" y="14" width="170" height="52" rx="10" class="c-apl"/><use href="#g44i-servidor" x="438" y="26" width="28" height="28" class="ico"/><text x="474" y="36" class="t t-b">Receptor</text><text x="474" y="54" class="t g44-s">de traps del gestor</text>
+  <rect x="650" y="14" width="140" height="52" rx="10" class="caja"/><use href="#g44i-base" x="658" y="26" width="28" height="28" class="ico"/><text x="694" y="45" class="t t-b">Inventario</text>
+  <line x1="84" y1="66" x2="84" y2="450" class="vida"/>
+  <line x1="290" y1="66" x2="290" y2="450" class="vida"/>
+  <line x1="515" y1="66" x2="515" y2="450" class="vida"/>
+  <line x1="720" y1="66" x2="720" y2="450" class="vida"/>
+
+  <path d="M84 108 H288" class="ln s-fis ln-d" style="stroke-width:3"/>
+  <text x="92" y="100" class="t g44-s k-fis">① sin luz de vuelta</text>
+  <rect x="236" y="126" width="108" height="30" rx="6" class="caja"/><text x="290" y="146" text-anchor="middle" class="t g44-s">② detecta</text>
+  <line x1="290" y1="190" x2="513" y2="190" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g44-a)"/>
+  <text x="298" y="182" class="t g44-s">③ trap v2c, UDP · sin confirmación</text>
+  <text x="298" y="210" class="t g44-s t-mono">…32473.1.2.0.1 · serie · estado=2</text>
+  <rect x="440" y="226" width="150" height="46" rx="6" class="caja"/><text x="515" y="245" text-anchor="middle" class="t g44-s">④ 328453 →</text><text x="515" y="263" text-anchor="middle" class="t g44-s t-mono">0/5/3/5</text>
+  <line x1="515" y1="296" x2="718" y2="296" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g44-a)"/>
+  <text x="523" y="288" class="t g44-s">⑤ observado: caída · alarma</text>
+  <path d="M720 360 H292" class="ln s-apl ln-d" style="stroke-width:2" marker-end="url(#g44-a)"/>
+  <text x="505" y="352" text-anchor="middle" class="t g44-s">⑥ sondeo del colector: confirma (o descubre lo perdido)</text>
+  <path d="M292 392 H718" class="ln s-apl ln-d" style="stroke-width:2" marker-end="url(#g44-a)"/>
+
+  <g class="t t-xs t-b">
+    <path d="M830 96v200" class="ln s-apl" style="stroke-width:3"/><text x="842" y="190" class="k-apl">AVISO</text><text x="842" y="204" class="t-m">segundos</text>
+    <path d="M830 340v70" class="ln" style="stroke-width:3"/><text x="842" y="372" class="t-m">SONDEO</text><text x="842" y="386" class="t-m">minutos</text>
+  </g>
+</svg></div><figcaption><b>Una ONT se cae y la OLT avisa.</b> Cuatro participantes: la ONT de Carmen, la <code>OLT-NORTE-1</code>, el receptor de <i>traps</i> del gestor y el inventario; el tiempo corre hacia abajo. ① La ONT deja de responder (por ejemplo, alguien la desenchufa). ② La OLT detecta la pérdida en pocos segundos y ③ manda un <i>trap</i> SNMPv2c al puerto 162 con el OID de «ONT caída», la serie y el estado 2. ④ El receptor decodifica el índice <code>328453</code> en <code>0/5/3/5</code> y ⑤ actualiza el estado observado y registra la alarma. ⑥ Minutos después, el sondeo periódico del colector confirma el estado; si el <i>trap</i> se hubiera perdido, este paso lo habría descubierto igual. A la derecha, el tiempo típico de cada fase: segundos para el aviso, minutos para el sondeo.</figcaption></figure><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Lee un puerto con pysnmp y recibe un <i>trap</i></h3></div><p>Vas a leer por SNMP los estados y las potencias del puerto <code>0/5/3</code> de la OLT simulada, decodificar el índice de cada fila y recibir el <i>trap</i> que la OLT manda cuando apagas la ONT de Carmen. Todo corre en <code>127.0.0.1</code>. Necesitas el proyecto <code>gestor-olt-ejemplo</code> con su entorno activado (trae <b>pysnmp</b>, la biblioteca de SNMP para Python) y tres terminales. En la primera, levanta la OLT simulada; manda sus <i>traps</i> a <code>127.0.0.1:1620</code>, un puerto alto que no pide permisos de administrador (no al 1162, que en el curso es el SNMP de la <code>OLT-NORTE-3</code>):</p><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python -m olt_simulada --marca A --nombre OLT-NORTE-1 --firmware A-5.2 --ssh 2201 --snmp 1161 --netconf 8301 --rest 8081</code><button type="button" class="copiar">Copiar</button></div></div></div><p>Guarda este programa como <code>leer_puerto.py</code>:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">import asyncio</span>
+<span class="ln">import time</span>
+<span class="ln">from pysnmp.hlapi.v3arch.asyncio import (CommunityData, ContextData, ObjectIdentity, ObjectType,</span>
+<span class="ln">                                         SnmpEngine, UdpTransportTarget, bulk_walk_cmd)</span>
+<span class="ln"></span>
+<span class="ln">TABLA = "1.3.6.1.4.1.32473.1.1.1.1"   # tabla de ONT de la marca A</span>
+<span class="ln">ESTADO, RX = 3, 4                      # columnas: estado y potencia que recibe la ONT</span>
+<span class="ln"></span>
+<span class="ln">def indice(marco, ranura, puerto, ont=0):</span>
+<span class="ln">    return (marco &lt;&lt; 24) + (ranura &lt;&lt; 16) + (puerto &lt;&lt; 8) + ont</span>
+<span class="ln"></span>
+<span class="ln">def decodificar(i):</span>
+<span class="ln">    return f"{i &gt;&gt; 24}/{(i &gt;&gt; 16) &amp; 0xFF}/{(i &gt;&gt; 8) &amp; 0xFF}/{i &amp; 0xFF}"</span>
+<span class="ln"></span>
+<span class="ln">async def leer_columna(motor, destino, columna):</span>
+<span class="ln">    filas = {}</span>
+<span class="ln">    async for error, estado, _, varbinds in bulk_walk_cmd(</span>
+<span class="ln">            motor, CommunityData("publico"), destino, ContextData(), 0, 25,</span>
+<span class="ln">            ObjectType(ObjectIdentity(f"{TABLA}.{columna}")), lexicographicMode=False):</span>
+<span class="ln">        if error or estado:</span>
+<span class="ln">            raise SystemExit(f"Error SNMP: {error or estado.prettyPrint()}")</span>
+<span class="ln">        for oid, valor in varbinds:</span>
+<span class="ln">            filas[oid[-1]] = int(valor)</span>
+<span class="ln">    return filas</span>
+<span class="ln"></span>
+<span class="ln">async def main():</span>
+<span class="ln">    motor = SnmpEngine()</span>
+<span class="ln">    destino = await UdpTransportTarget.create(("127.0.0.1", 1161), timeout=2, retries=1)</span>
+<span class="ln">    destino.set_local_address(("127.0.0.1", 0))   # necesario en Windows; en Linux y macOS no molesta</span>
+<span class="ln">    desde, hasta = indice(0, 5, 3), indice(0, 5, 4)</span>
+<span class="ln">    inicio = time.perf_counter()</span>
+<span class="ln">    estados = await leer_columna(motor, destino, ESTADO)</span>
+<span class="ln">    potencias = await leer_columna(motor, destino, RX)</span>
+<span class="ln">    print(f"Leídas {len(potencias)} filas en {time.perf_counter() - inicio:.2f} s")</span>
+<span class="ln">    for i in sorted(potencias):</span>
+<span class="ln">        if desde &lt;= i &lt; hasta:</span>
+<span class="ln">            texto = "en línea" if estados.get(i) == 1 else "fuera de línea"</span>
+<span class="ln">            print(f"{i:&gt;9}  {decodificar(i):&gt;9}  {potencias[i] / 100:7.2f} dBm  {texto}")</span>
+<span class="ln">    motor.close_dispatcher()</span>
+<span class="ln"></span>
+<span class="ln">asyncio.run(main())</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 41 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Y este como <code>escuchar_traps.py</code>:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">import asyncio</span>
+<span class="ln">import time</span>
+<span class="ln">from pysnmp.carrier.asyncio.dgram import udp</span>
+<span class="ln">from pysnmp.entity import config, engine</span>
+<span class="ln">from pysnmp.entity.rfc3413 import ntfrcv</span>
+<span class="ln"></span>
+<span class="ln">def al_recibir(motor, referencia, contexto_id, contexto, varbinds, extra):</span>
+<span class="ln">    print(time.strftime("%H:%M:%S"), "trap recibido", flush=True)</span>
+<span class="ln">    for oid, valor in varbinds:</span>
+<span class="ln">        print("   ", oid.prettyPrint(), "=", valor.prettyPrint(), flush=True)</span>
+<span class="ln"></span>
+<span class="ln">async def main():</span>
+<span class="ln">    motor = engine.SnmpEngine()</span>
+<span class="ln">    config.add_transport(motor, udp.DOMAIN_NAME, udp.UdpTransport().open_server_mode(("127.0.0.1", 1620)))</span>
+<span class="ln">    config.add_v1_system(motor, "curso", "publico")</span>
+<span class="ln">    ntfrcv.NotificationReceiver(motor, al_recibir)</span>
+<span class="ln">    print("Escuchando traps en 127.0.0.1:1620 (Ctrl+C para salir)", flush=True)</span>
+<span class="ln">    await asyncio.Event().wait()   # espera para siempre: los traps llegan solos</span>
+<span class="ln"></span>
+<span class="ln">asyncio.run(main())</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>La línea <code>set_local_address</code> de <code>leer_puerto.py</code> importa en Windows: con pysnmp 7, si el cliente no liga su socket a una dirección local, la consulta se queda sin respuesta (<code>No SNMP response received before timeout</code>) aunque la OLT funcione.</p><p>En la segunda terminal, deja escuchando los <i>traps</i>. En la tercera, lee el puerto, apaga la ONT de Carmen, vuelve a leer y enciéndela otra vez:</p><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python escuchar_traps.py</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python leer_puerto.py</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m olt_simulada.control --olt 8081 apagar-ont 0/5/3/5</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python leer_puerto.py</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m olt_simulada.control --olt 8081 encender-ont 0/5/3/5</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>En la primera lectura, busca la fila <code>328453</code> y comprueba que decodifica a <code>0/5/3/5</code> con −21,40 dBm.</span></li><li><span>Mira cuántas filas leyó en total: es la columna entera de la OLT, no solo el puerto. ¿Cuántas eran del puerto <code>0/5/3</code>?</span></li><li><span>Anota la hora del apagado y la hora del <i>trap</i> en la segunda terminal.</span></li><li><span>Cambia el <code>25</code> de <code>bulk_walk_cmd</code> por <code>1</code> y vuelve a leer: es casi un <code>walk</code>. Compara el tiempo.</span></li><li><span>Compara con la solución del proyecto, que lee también por SNMPv3 y la marca B (con su índice decimal y sus décimas de dBm), cuenta las respuestas de <i>getbulk</i> y mide los milisegundos entre el apagado y el <i>trap</i>:</span></li></ol><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python soluciones/cap04/snmp_olt.py leer --puerto 0/5/3</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python soluciones/cap04/snmp_olt.py leer --puerto 0/5/3 --v3</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python soluciones/cap04/snmp_olt.py leer --marca B --snmp 1162 --puerto 1/1/3</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python soluciones/cap04/snmp_olt.py prueba-trap --apagar 0/5/3/5</code><button type="button" class="copiar">Copiar</button></div></div></div><p><b>Qué observar:</b> el índice de cada fila es la posición escrita como un número de 32 bits, y solo el <i>driver</i> sabe decodificarlo. La potencia llega como entero en centésimas de dBm; con la ONT apagada vale 0, que no es una medida: el estado dice que no hay nada que medir. El <i>trap</i> llega casi en el mismo segundo en que apagas la ONT, sin que el programa de lectura pregunte nada, y trae el OID de «ONT caída» (<code>1.3.6.1.4.1.32473.1.2.0.1</code>) con la serie y el estado 2 de la fila <code>328453</code>; al encenderla no llega ningún <i>trap</i>. Con <code>max-repetitions</code> de 1, la misma lectura cuesta muchas más idas y vueltas. Si no llega ningún <i>trap</i>, revisa que nada más esté usando el puerto 1620: la OLT simulada dice en su línea de arranque a dónde los manda (<code>Traps a 127.0.0.1:1620</code>) y escribe <code>trap ont-caida enviado</code> cada vez que manda uno.</p></div></section>
+<section><h2>SNMPv3 frente a comunidades en texto plano</h2><div class="prose"><p>En SNMPv1 y SNMPv2c, la única protección es la <b>comunidad</b> (<i>community string</i>): una palabra que viaja en cada paquete, sin cifrar, y que funciona como clave compartida. Cualquiera que vea el tráfico de la red de gestión la lee, igual que la clave de Telnet del capítulo anterior. Y con la comunidad de lectura puede leer todo lo que el agente muestra; con la de escritura, si existe, puede cambiar cosas.</p><p><b>SNMPv3</b> (<a href="https://www.rfc-editor.org/rfc/rfc3411" target="_blank" rel="noopener">RFC 3411</a> a <a href="https://www.rfc-editor.org/rfc/rfc3418" target="_blank" rel="noopener">3418</a>) agregó lo que faltaba con el <b>USM</b> (<i>User-based Security Model</i>, modelo de seguridad basado en usuarios, <a href="https://www.rfc-editor.org/rfc/rfc3414" target="_blank" rel="noopener">RFC 3414</a>):</p><ul><li><b>Usuarios</b> con nombre propio en lugar de una palabra compartida.</li><li><b>Autenticación</b> (<i>authentication</i>): cada mensaje lleva una firma calculada con una clave, por ejemplo con SHA, que prueba quién lo mandó y que nadie lo cambió en el camino.</li><li><b>Privacidad</b> (<i>privacy</i>): el contenido va cifrado, por ejemplo con AES (<a href="https://www.rfc-editor.org/rfc/rfc3826" target="_blank" rel="noopener">RFC 3826</a>).</li><li><b>Vistas</b> (<i>views</i>), con el <b>VACM</b> (<i>View-based Access Control Model</i>, modelo de control de acceso basado en vistas): qué ramas del árbol puede ver o escribir cada usuario.</li></ul><p>Hay tres niveles: sin autenticación ni cifrado (<code>noAuthNoPriv</code>), con autenticación sin cifrado (<code>authNoPriv</code>) y con las dos (<code>authPriv</code>). Para un gestor de OLT, el nivel razonable es <code>authPriv</code>, con un usuario de solo lectura para el colector. La OLT simulada del curso acepta las dos formas: la comunidad <code>publico</code> en SNMPv2c y el usuario <code>gestor</code> en SNMPv3, con SHA y AES. En pysnmp, cambiar de una a otra es cambiar <code>CommunityData("publico")</code> por <code>UsmUserData("gestor", "gestor123", "gestor123", authProtocol=usmHMACSHAAuthProtocol, privProtocol=usmAesCfb128Protocol)</code>.</p><p>¿Por qué hay tantas redes todavía con SNMPv2c? Por las mismas razones que Telnet: equipos viejos, configuraciones de fábrica y la comodidad de una sola palabra. Irene lo dejó escrito para Fibra Ejemplo: SNMPv3 con <code>authPriv</code> en todas las OLT que lo soporten, y las que no, en una red de gestión aislada, con comunidades largas, distintas por OLT y de solo lectura.</p></div></section>
+<section><h2>Por qué SNMP casi nunca se usa para configurar</h2><div class="prose"><p>SNMP tiene un <code>SetRequest</code> que escribe valores, y en teoría se podría autorizar una ONT escribiendo filas en una tabla. En la práctica, casi ningún gestor lo hace, por razones que la propia comunidad de Internet escribió en 2002, en la <a href="https://www.rfc-editor.org/rfc/rfc3535" target="_blank" rel="noopener">RFC 3535</a>, el informe de un taller que concluyó que SNMP se usaba sobre todo para leer y casi nada para configurar:</p><ul><li><b>Las MIB de configuración son incompletas.</b> Muchos fabricantes publican MIB para leer, pero lo que se puede escribir es una parte pequeña de lo que permite la consola. Para muchas operaciones, simplemente no hay OID.</li><li><b>Crear una fila es complicado.</b> Agregar una ONT por SNMP suele exigir el mecanismo <code>RowStatus</code>: crear la fila en un estado de espera, escribir cada columna y activarla al final, en varios pasos que cada fabricante interpreta un poco distinto.</li><li><b>No hay transacciones de verdad entre varios pedidos.</b> Un <code>SetRequest</code> aplica sus valores todos o ninguno, pero un alta que necesita varios pedidos (crear la ONT, asignarle el servicio, la VLAN) puede quedar a medias si uno falla, y no hay forma de confirmar o deshacer el conjunto.</li><li><b>UDP y comunidades de escritura.</b> Un <code>SetRequest</code> perdido se reintenta sin saber si el primero llegó, y una comunidad de escritura en texto claro es una llave de la red entera.</li></ul><p>Por eso nació <b>NETCONF</b>, con transacciones, almacén candidato y modelos de datos pensados para configurar, que es el tema del capítulo 5. En el gestor, la división queda así: <b>SNMP para leer y escuchar; consola, NETCONF o la API del fabricante para escribir</b>.</p></div><div class="caso"><b>Un caso real</b><p>Un operador FTTH de la región recibía los <i>traps</i> de sus OLT directamente en el mismo proceso que atendía su API. Una madrugada, un corte de energía en una zona hizo que varias OLT mandaran miles de <i>traps</i> de ONT caídas en pocos minutos. El proceso se saturó: dejó de responder la API, el sistema de atención no podía consultar potencias y los <i>traps</i> que llegaron durante la saturación se perdieron. Cuando volvió la luz, el gestor seguía mostrando cientos de ONT caídas que ya estaban en línea. La corrección tuvo tres partes: un receptor de <i>traps</i> separado, que solo los guarda en una cola; un proceso que los consume a su ritmo, juntando los avisos repetidos de una misma ONT; y un sondeo completo de cada OLT afectada después de una avalancha, para corregir lo que se hubiera perdido.</p></div><div class="prose"><p>El colector de Fibra Ejemplo terminó usando SNMP para todo lo que lee: estados cada minuto, potencias cada quince, los <i>traps</i> para lo urgente y la consola reservada para escribir. La idea con la que cierra este capítulo: <b>SNMP es para leer y escuchar; el índice de cada fila es una dirección que hay que saber decodificar por marca.</b></p></div><div class="quiz"><h3>Pruébate</h3><details><summary>¿Qué es un OID y qué es una MIB?</summary><p>El OID es la dirección numérica de un dato en el árbol de SNMP, como la signatura de una ficha. La MIB es el catálogo que dice qué hay en cada rama, cómo se llama, de qué tipo es y en qué unidad viene.</p></details><details><summary>La OLT de la marca A devuelve <code>-2140</code> en la columna 4 de la tabla de ONT. ¿Qué potencia es?</summary><p>−21,40 dBm, porque la marca A guarda las potencias en centésimas de dBm.</p></details><details><summary>¿Qué ONT es la fila <code>328449</code> en la marca A?</summary><p>328.449 = 5 × 65.536 + 3 × 256 + 1, es decir, <code>0/5/3/1</code>: la ONT de Elena.</p></details><details><summary>¿Cuántas idas y vueltas cuesta leer 64 ONT de una columna con <code>walk</code> y con <code>bulkwalk</code> de <code>max-repetitions</code> 25?</summary><p>Con <code>walk</code>, unas 65 (una por fila más la que descubre el fin). Con <code>bulkwalk</code>, 3.</p></details><details><summary>¿Por qué el gestor no puede depender solo de los <i>traps</i>?</summary><p>Porque viajan por UDP sin confirmación y se pueden perder, y porque en una avalancha el receptor puede saturarse. Hace falta un sondeo periódico que corrija lo que se perdió.</p></details><details><summary>¿Qué agrega SNMPv3 frente a una comunidad de SNMPv2c?</summary><p>Usuarios con nombre, autenticación de cada mensaje, cifrado del contenido y vistas que limitan qué ramas ve o escribe cada usuario.</p></details></div><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es ASN.1 y la codificación BER, y por qué un mismo valor de SNMP ocupa distinto número de bytes según su tamaño?<small>Pista: busca «ASN.1 BER encoding SNMP».</small></li><li>¿Cómo se obtiene un número privado de empresa (PEN) de la IANA y quién lo puede pedir?<small>Pista: busca «IANA private enterprise number request».</small></li><li>¿Qué es el IF-MIB y qué diferencia hay entre los contadores de 32 y de 64 bits de una interfaz?<small>Pista: busca «IF-MIB ifHCInOctets counter wrap».</small></li><li>¿Qué tamaño máximo tiene un paquete UDP sin fragmentar en una red Ethernet y de dónde sale ese número?<small>Pista: busca «MTU 1500 UDP payload 1472».</small></li><li>¿Qué es la telemetría por suscripción (por ejemplo gNMI) y por qué algunos fabricantes la proponen como reemplazo del sondeo por SNMP?<small>Pista: busca «gNMI streaming telemetry vs SNMP polling».</small></li></ol></div><div class="vids"><span>Para saber más</span><a class="vid" href="https://aaramirez.github.io/telco/27-gestion-de-red.html" target="_blank" rel="noopener">Gestión de red, capítulo 27 de Cómo funciona un telco <small>lectura</small></a><a class="vid" href="https://www.rfc-editor.org/rfc/rfc3416" target="_blank" rel="noopener">RFC 3416: las operaciones de SNMPv2, incluido GetBulk (inglés) <small>norma</small></a><a class="vid" href="https://www.rfc-editor.org/rfc/rfc3535" target="_blank" rel="noopener">RFC 3535: informe del taller de gestión de red del IAB (inglés) <small>lectura</small></a><a class="vid" href="https://www.rfc-editor.org/rfc/rfc5612" target="_blank" rel="noopener">RFC 5612: el número de empresa para documentación (inglés) <small>norma</small></a><a class="vid" href="https://docs.lextudio.com/pysnmp/" target="_blank" rel="noopener">Documentación de pysnmp (inglés) <small>herramienta</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const ONT=[[1,'EJMP0001A2B3','hogar-200',1,-2095,'Los Sauces 14'],[2,'EJMP00013170','hogar-200',1,-2294,'Casa 246'],[5,'EJMP0002D214','hogar-500-voz',1,-2140,'Casa 214'],[6,'EJMP0002E531','hogar-500',1,-2080,'Casa 231'],[21,'EJMP0001147A','hogar-500',2,null,'Casa 250']];
+  const idxA=(m,r,p,o)=>m*16777216+r*65536+p*256+o;
+  const COL=[[1,'serie','texto'],[2,'perfil','texto'],[3,'estado','1 en línea, 2 fuera'],[4,'rx de la ONT','centésimas de dBm'],[5,'tx de la ONT','centésimas de dBm'],[6,'rx en la OLT','centésimas de dBm'],[7,'descripción','texto']];
+  function filas(c){const h={};ONT.forEach(o=>{const i=idxA(0,5,3,o[0]);let v;
+    if(c===1)v='"'+o[1]+'"';else if(c===2)v='"'+o[2]+'"';else if(c===3)v=o[3];else if(c===7)v='"'+o[5]+'"';
+    else if(o[4]===null)v='(sin dato: fuera de línea)';else v=c===4?o[4]:c===5?210:o[4]-160;
+    h[i]={n:String(i),d:'fila '+i,v:v,ont:o};});return h;}
+  const cols={};COL.forEach(c=>{cols[c[0]]={n:String(c[0]),d:'columna '+c[0]+': '+c[1],u:c[2],hijos:filas(c[0])};});
+  const ARBOL={n:'',d:'raíz',hijos:{1:{n:'1',d:'iso',hijos:{3:{n:'3',d:'org',hijos:{6:{n:'6',d:'dod',hijos:{1:{n:'1',d:'internet',hijos:{
+    2:{n:'2',d:'mgmt',hijos:{1:{n:'1',d:'mib-2',hijos:{1:{n:'1',d:'system',hijos:{1:{n:'1',d:'sysDescr',hijos:{0:{n:'0',d:'valor',v:'"OLT simulada marca A, firmware A-5.2"'}}},3:{n:'3',d:'sysUpTime',hijos:{0:{n:'0',d:'valor',v:'8640000 (centésimas de segundo: 1 día)'}}},5:{n:'5',d:'sysName',hijos:{0:{n:'0',d:'valor',v:'"OLT-NORTE-1"'}}}}}}}}},
+    4:{n:'4',d:'private',hijos:{1:{n:'1',d:'enterprises',hijos:{32473:{n:'32473',d:'documentación (RFC 5612)',hijos:{1:{n:'1',d:'marca A',hijos:{1:{n:'1',d:'tablas',hijos:{1:{n:'1',d:'tabla de ONT',hijos:{1:{n:'1',d:'entrada (una fila por ONT)',hijos:cols}}}}},2:{n:'2',d:'traps',hijos:{0:{n:'0',d:'avisos',hijos:{1:{n:'1',d:'trap «ONT caída»',v:'(no se lee: la OLT lo manda sola)'},2:{n:'2',d:'trap «ONT sin configurar»',v:'(no se lee: la OLT lo manda sola)'}}}}}}},2:{n:'2',d:'marca B',hijos:{}}}}}}}}}}}}}}}}}};
+  let ruta=[];
+  function nodo(){let n=ARBOL;ruta.forEach(k=>n=n.hijos[k]);return n;}
+  function pintar(){
+    const n=nodo();
+    const nombres=[];let x=ARBOL;ruta.forEach(k=>{x=x.hijos[k];nombres.push(x.d.split(' (')[0]);});
+    $('#q4a-ruta').textContent=(ruta.length?ruta.join('.'):'(raíz)')+(nombres.length?'  ·  '+nombres.slice(-3).join(' › '):'');
+    const h=$('#q4a-hijos');h.innerHTML='';
+    const hijos=n.hijos||{};
+    Object.keys(hijos).sort((a,b)=>a-b).forEach(k=>{const c=hijos[k];const b=document.createElement('button');b.type='button';if(c.v!==undefined)b.className='hoja';
+      b.innerHTML='<b>.'+k+'</b> '+c.d+(c.v!==undefined?' = '+c.v:'');b.addEventListener('click',()=>{ruta.push(k);pintar();});h.appendChild(b);});
+    let m='';
+    if(n.v!==undefined){
+      const oid=ruta.join('.');
+      m='<span class="big">'+oid+' = '+n.v+'</span>';
+      if(n.ont){const c=ruta[ruta.length-2];m+='<span>El índice '+ruta[ruta.length-1]+' es la ONT 0/5/3/'+n.ont[0]+' ('+n.ont[5]+'). Pruébalo abajo en el decodificador.</span>';
+        if(c==='4'&&typeof n.v==='number')m+='<span'+(n.ont[0]===5?' class="ok"':'')+'>'+n.v+' centésimas = '+(n.v/100).toFixed(2).replace('.',',')+' dBm'+(n.ont[0]===5?': encontraste la potencia de Carmen.':'.')+'</span>';}
+    }else if(ruta.join('.')==='1.3.6.1.4.1.32473.2')m='<span>La marca B tiene su propia rama, con otras columnas y otro índice. Este explorador solo abre la marca A.</span>';
+    else if(n.u)m='<span>'+n.d+' · unidad: '+n.u+'. Debajo, una fila por ONT del puerto 0/5/3 (aquí, solo cinco).</span>';
+    else m='<span>Estás en '+(ruta.length?ruta.join('.'):'la raíz')+'. Elige una rama para bajar. Meta: la potencia que recibe la ONT de Carmen.</span>';
+    $('#q4a-out').innerHTML=m;
+    $('#q4a-arriba').disabled=!ruta.length;
+  }
+  $('#q4a-arriba').addEventListener('click',()=>{ruta.pop();pintar();});
+  $('#q4a-raiz').addEventListener('click',()=>{ruta=[];pintar();});
+  // decodificador
+  const sl=['m','r','p','o'];
+  function dec(){
+    const i=Math.max(0,Math.floor(+$('#q4a-idx').value||0)),mar=$('#q4a-marca').value;
+    let m,r,p,o,partes;
+    if(mar==='A'){m=i>>>24;r=(i>>>16)&255;p=(i>>>8)&255;o=i&255;
+      const hx=i.toString(16).toUpperCase().padStart(8,'0');
+      partes=[[hx.slice(0,2),'marco '+m],[hx.slice(2,4),'ranura '+r],[hx.slice(4,6),'puerto '+p],[hx.slice(6,8),'ONT '+o]];}
+    else{m=1;r=Math.floor(i/1000);p=Math.floor((i%1000)/100);o=i%100;partes=[[String(r),'ranura '+r],[String(p),'puerto '+p],[String(o).padStart(2,'0'),'ONT '+o]];}
+    $('#q4a-bytes').innerHTML=partes.map(x=>'<div class="q4a-b"><span>'+x[0]+'</span><span>'+x[1]+'</span></div>').join('');
+    let t='<span class="big">'+i+' → '+(mar==='A'?m+'/'+r+'/'+p+'/'+o:'1/'+r+'/'+p+':'+o)+'</span>';
+    if(mar==='A')t+='<span>En hexadecimal, '+i.toString(16).toUpperCase().padStart(8,'0')+': cada par de cifras es una parte de la posición.</span>';
+    const cono={328453:'Carmen',328449:'Elena',328454:'la casa 231'}[i];if(mar==='A'&&cono)t+='<span class="ok">Es la ONT de '+cono+'.</span>';
+    $('#q4a-dec').innerHTML=t;
+  }
+  function desdeSliders(){
+    const [m,r,p,o]=sl.map(k=>+$('#q4a-'+k).value);sl.forEach(k=>$('#q4a-'+k+'-o').textContent=$('#q4a-'+k).value);
+    const mar=$('#q4a-marca').value;
+    $('#q4a-idx').value=mar==='A'?idxA(m,r,p,o):r*1000+p*100+o;
+    dec();
+    if(mar==='B'&&(o>=100||p>9))$('#q4a-dec').innerHTML+='<span class="warn">Con '+(o>=100?'ONT '+o:'puerto '+p)+' el esquema decimal de la marca B se desborda: este índice es el mismo que el de otra posición.</span>';
+  }
+  sl.forEach(k=>$('#q4a-'+k).addEventListener('input',desdeSliders));
+  $('#q4a-idx').addEventListener('input',dec);
+  $('#q4a-marca').addEventListener('change',desdeSliders);
+  sl.forEach(k=>$('#q4a-'+k+'-o').textContent=$('#q4a-'+k).value);
+  pintar();dec();
+})();
+</script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const v=k=>+$('#q4b-'+k).value;
+  function act(){
+    ['n','c','r','x'].forEach(k=>$('#q4b-'+k+'-o').textContent=v(k));
+    const n=v('n'),c=v('c'),rtt=v('r'),x=v('x'),todo=$('#q4b-ini').value==='t';
+    const filas=todo?200:n;
+    const agente=0.3; // ms por valor que arma el agente
+    const get={pk:2*n*c,ms:n*c*(rtt+agente),nota:'sabiendo de antemano qué índices existen'};
+    const reqW=c*(filas+1);
+    const walk={pk:2*reqW,ms:reqW*(rtt+agente)};
+    const reqB=c*Math.ceil((filas+1)/x);
+    const bulk={pk:2*reqB,ms:reqB*rtt+c*(filas+1)*agente};
+    const bytes=60+x*38;
+    const M=[['get sueltos',get,'get'],['walk',walk,'walk'],['bulkwalk',bulk,'bulk']];
+    const maxMs=Math.max(...M.map(m=>m[1].ms));
+    let h='<text x="10" y="20" class="q4b-m">tiempo para leer el puerto</text>';
+    M.forEach((m,i)=>{const y=34+i*62,w=Math.max(2,500*m[1].ms/maxMs);
+      h+='<text x="10" y="'+(y+18)+'" class="q4b-tx">'+m[0]+'</text><rect x="110" y="'+y+'" width="'+w+'" height="26" rx="5" class="q4b-bar '+m[2]+'"/>'+
+      '<text x="'+(Math.min(110+w+6,520))+'" y="'+(y+18)+'" class="q4b-tx">'+(m[1].ms>=1000?(m[1].ms/1000).toFixed(2).replace('.',',')+' s':Math.round(m[1].ms)+' ms')+'</text>'+
+      '<text x="110" y="'+(y+44)+'" class="q4b-m">'+m[1].pk.toLocaleString('es')+' paquetes (pedidos y respuestas)</text>';});
+    $('#q4b-svg').innerHTML=h;
+    let t='<span class="big">bulkwalk: '+reqB+' pedidos · walk: '+reqW+' pedidos · '+Math.round(walk.ms/bulk.ms)+' veces más rápido</span>';
+    t+='<span>Se leen '+(filas*c).toLocaleString('es')+' valores ('+filas+' filas × '+c+' columnas). Con walk, cada valor cuesta una ida y vuelta de '+rtt+' ms; con bulkwalk, cada pedido trae hasta '+x+' filas.</span>';
+    if(todo)t+='<span class="warn">Empezar al comienzo de la columna lee las 200 ONT de la OLT para quedarse con '+n+': '+(200-n)+' filas de más por columna.</span>';
+    if(bytes>1472)t+='<span class="warn">Cada respuesta del bulkwalk ronda los '+bytes.toLocaleString('es')+' bytes: más de lo que entra en un paquete UDP sin fragmentar en Ethernet (unos 1.472). Algunos agentes la fragmentan y otros responden tooBig. Baja max-repetitions.</span>';
+    else t+='<span>Cada respuesta del bulkwalk ronda los '+bytes.toLocaleString('es')+' bytes: entra en un solo paquete.</span>';
+    if(x===1)t+='<span>Con max-repetitions 1, el bulkwalk es un walk con otro nombre.</span>';
+    t+='<span>Los get sueltos solo sirven si ya sabes qué ONT existen; para descubrirlas hay que recorrer.</span>';
+    $('#q4b-out').innerHTML=t;
+  }
+  ['n','c','r','x'].forEach(k=>$('#q4b-'+k).addEventListener('input',act));
+  $('#q4b-ini').addEventListener('change',act);
+  act();
+})();
+</script>
+</body>
+</html>

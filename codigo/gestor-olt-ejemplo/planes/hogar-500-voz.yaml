@@ -1,0 +1,16 @@
+# Plan «Hogar 500 + Voz» (el de Carmen): Internet en la VLAN 100 y telefonía en la 30.
+nombre: hogar-500-voz
+version: 1
+comercial: "Hogar 500 + Voz"
+bajada_mbps: 500
+subida_mbps: 250
+servicios:
+  - tipo: internet
+    vlan: 100
+  - tipo: voz
+    vlan: 30
+marcas:
+  A:
+    perfil: hogar-500-voz
+  B:
+    perfil: hogar-500-voz

@@ -1,0 +1,6 @@
+Value PUERTO (\d+/\d+/\d+)
+Value SERIE (EJMP[0-9A-F]{8})
+
+# Marca B (B-21.x): PonPort  Serial  State
+Start
+  ^${PUERTO}\s+${SERIE}\s+\S+\s*$$ -> Record

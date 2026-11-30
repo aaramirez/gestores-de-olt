@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Escala y operación · Gestores de OLT: el software que administra la red de fibra · Gestores de OLT: el software que administra la red de fibra</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se diseña y se construye el software que administra muchas OLT de varias marcas: la arquitectura, las formas de hablar con cada equipo (consola, SNMP, NETCONF/YANG y APIs), los traductores por marca, el modelo de datos, el autodescubrimiento de ONT, las plantillas de planes, las tareas idempotentes, la reconciliación, la API hacia los demás sistemas, la seguridad, la escala y las pruebas, con Python.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="escala-y-operacion">
+<header class="topbar"><a class="brand" href="index.html"><b>Gestores</b> de OLT</a><span class="eyebrow">Curso visual e interactivo · Telco</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 16 DE 16</span><h1>Escala, alta disponibilidad, pruebas y el día a día del gestor</h1><p class="lede">El gestor ya autoriza ONT, traduce planes, reconcilia y vigila potencias en veinte OLT. Falta lo que no se ve en una demostración: que crezca sin romperse, que su caída no apague a nadie, que nunca toque una OLT con un driver sin probar y que se pueda actualizar un martes a mediodía sin perder un solo trabajo.</p></header>
+<section><div class="prose"><p>Es lunes en la oficina de sistemas de Fibra Ejemplo. El gestor de OLT, el programa que administra las <b>OLT</b> (<i>Optical Line Terminal</i>, terminal de línea óptica), los equipos de la central que encienden la fibra de cientos de casas, lleva un año en producción con las 20 OLT de las centrales Norte, Centro y Sur, y la noticia de la reunión es doble. La primera: a partir del mes que viene maneja las 48 OLT de las ocho centrales, unos cien mil clientes, cada uno con su <b>ONT</b> (<i>Optical Network Terminal</i>, terminal de red óptica), el equipo de fibra de la casa. La segunda llega del área comercial: dos operadores pequeños de otras regiones preguntaron si podrían usar el gestor como servicio, el caso multi-cliente del <a href="15-seguridad.html">capítulo 15</a>. Valentina, la líder técnica, escribe en la pizarra el número que hay que pensar: <b>quinientas OLT</b>.</p><p>Ese mismo lunes, Tomás recibe un correo del fabricante de la marca B: salió el <b>firmware</b> (el software interno del equipo) <code>B-22.1</code>, y el área de red quiere instalarlo en la <code>OLT-NORTE-3</code> en la <b>ventana de mantenimiento</b> (<i>maintenance window</i>, el horario acordado para hacer cambios con riesgo) del jueves. Tomás es el autor del <b>driver</b> (traductor) de la marca B, la pieza del gestor que sabe hablar con esas OLT. Y antes, el miércoles, toca subir una versión nueva del propio gestor. Este capítulo trata de esa semana: crecer, caerse sin hacer daño, probar antes de tocar y cambiar sin perder nada.</p></div><div class="analogia"><b>Imagínalo así</b><p>Piensa otra vez en la cocina del <a href="02-arquitectura.html">capítulo 2</a>: el mesero toma el pedido, la comanda espera en la fila y cada cocinero sabe preparar su plato. Si el restaurante se vuelve una cadena con cincuenta locales, no alcanza con contratar cocineros: la fila de comandas se atasca, la despensa se vuelve el cuello de botella y un banquete de quinientos platos no puede dejar esperando al cliente que pidió un café. Además, si la cocina se incendia, los clientes que ya comieron no se enferman: lo que se pierde es la capacidad de servir platos nuevos. Y antes de cambiar una receta, se prueba en la cocina de ensayo, no en el salón lleno.</p></div></section>
+<section><h2>Escalar: más trabajadores, colas separadas y la base de datos como límite</h2><div class="prose"><p><b>Escalar</b> (<i>to scale</i>) es hacer que un sistema aguante más trabajo sin volver a escribirlo. Hay dos maneras: <b>hacia arriba</b> (<i>scale up</i>), con una máquina más grande, y <b>hacia los lados</b> (<i>scale out</i>), con más copias de la misma pieza. El gestor del curso se diseñó desde el <a href="02-arquitectura.html">capítulo 2</a> para crecer hacia los lados, porque sus piezas tienen trabajos separados: la <b>API</b> (<i>Application Programming Interface</i>, interfaz de programación de aplicaciones), la puerta por la que otros sistemas le piden trabajo, recibe; la <b>cola</b> (<i>queue</i>) guarda los trabajos pendientes; los trabajadores ejecutan; el colector lee, y la base de datos recuerda. Cada una crece a su ritmo, y cada una se atasca por una razón distinta.</p><h3>Los trabajadores: muchos, pero una fila por OLT</h3><p>El <b>trabajador</b> (<i>worker</i>, <code>gestor/trabajador.py</code>) toma un trabajo de la cola, llama al driver de la marca y anota el resultado. No guarda nada en su memoria entre un trabajo y otro: todo lo que necesita está en el trabajo y en la base. A una pieza así se le dice <b>sin estado</b> (<i>stateless</i>), y es la más fácil de multiplicar: diez trabajadores en lugar de dos, en la misma máquina o en varias.</p><p>Pero hay un límite que no se mueve con más trabajadores. El <a href="10-tareas-idempotentes.html">capítulo 10</a> puso <b>una fila por OLT</b>: un <b>candado</b> (<i>lock</i>) que impide que dos trabajos configuren la misma OLT a la vez, porque la consola de la tarjeta de control atiende pocas sesiones y dos cambios cruzados pueden dejar basura. Así, cien trabajadores no hacen más rápida una OLT: hacen más rápidas <b>muchas OLT a la vez</b>. Con 20 OLT, más de 20 trabajadores ociosos esperan su turno; con 500 OLT, el paralelismo útil sube a 500. La regla práctica: los trabajadores crecen con el número de OLT, no con el número de trabajos.</p><p>Un detalle que en la demostración no aparece: el candado tiene que vivir en la base de datos, donde lo ven todos los trabajadores, y no en la memoria de un proceso. Con un solo proceso, un candado en memoria funciona; con dos máquinas, cada una cree que la OLT está libre.</p><h3>Colas separadas por tipo de trabajo</h3><p>Con 48 OLT aparecen trabajos de tamaños muy distintos en la misma fila:</p><ul><li><b>Interactivos</b>: el alta de una ONT mientras el técnico espera en la casa, el cambio de plan de un cliente que está en el teléfono con Lucía. Pocos, y cada minuto de espera se nota.</li><li><b>Masivos</b>: cambiar la plantilla <code>hogar-500</code> a 5.000 clientes (el <a href="09-plantillas-de-planes.html">capítulo 9</a>), migrar un puerto entero. Miles de trabajos que pueden tardar toda la noche.</li><li><b>De lectura</b>: la reconciliación nocturna del <a href="11-reconciliacion-y-deriva.html">capítulo 11</a>, que lee la configuración completa de cada OLT.</li></ul><p>En una sola cola, el alta que llega a las nueve de la noche queda detrás de 5.000 cambios masivos y el técnico se va de la casa sin ONT en línea. La solución es <b>separar las colas por tipo de trabajo</b>, cada una con sus propios trabajadores, o dar <b>prioridad</b> a la interactiva dentro de la fila de cada OLT. En la práctica se hacen las dos cosas, y se le pone un límite a la masiva: nunca más de la mitad de las sesiones de una OLT, para que siempre quede lugar para un alta.</p><h3>La base de datos, el límite de verdad</h3><p>Todos los caminos terminan en la base. La cola es una tabla; el inventario, otras; el colector escribe potencias; la API lee para contestar. El esqueleto del curso usa <b>SQLite</b>, una base de datos que vive en un solo archivo, sin servidor aparte. Para 20 OLT y un solo proceso es una gran elección: nada que instalar, nada que se caiga por separado. Su límite es conocido: muchos pueden leer a la vez, pero <b>escribe uno por vez</b>. Cuando veinte trabajadores en tres máquinas compiten por escribir la cola, se forman esperas, y un archivo compartido por red es una mala idea.</p><p>El paso siguiente es una base de datos con servidor, como <b>PostgreSQL</b>, que acepta muchas escrituras a la vez y tiene una herramienta hecha para colas: <code>SELECT … FOR UPDATE SKIP LOCKED</code>, que deja que cada trabajador tome el próximo trabajo libre saltándose los que otro ya está tomando, sin esperarse entre sí. Otras dos decisiones alivian la base:</p><ul><li><b>Las series de potencias en otra parte.</b> Quinientas OLT con unas 2.000 ONT cada una, leídas cada quince minutos, son más de mil filas por segundo. Ese dato no es inventario: es una serie de tiempo, y va a una base pensada para eso (el <a href="14-colectar-sin-saturar.html">capítulo 14</a> cuenta cuáles y cómo guardar sin guardar de más).</li><li><b>Réplicas de lectura.</b> El tablero y los reportes leen mucho; una copia de solo lectura de la base les contesta sin quitarle tiempo a la que escribe.</li></ul></div><figure class="fig fig-arquitectura" id="16-diagrama-1"><div class="lienzo"><svg viewBox="0 0 980 560" style="min-width:780px" role="img" aria-label="Arquitectura del gestor a escala: el OSS, la interfaz web y el NOC piden por dos copias de la API detrás de un balanceador; las órdenes se reparten en una cola interactiva, una masiva y una de lectura, cada una con su grupo de trabajadores; los trabajadores piden el candado de cada OLT en la base principal y llegan a las OLT de las marcas A y B por su driver; abajo, la base principal PostgreSQL con una réplica de lectura para el tablero, y los colectores que leen las OLT y escriben las potencias en una base de series de tiempo aparte">
+  <defs>
+    <marker id="o16d1-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--muted)"/></marker>
+    <marker id="o16d1-fa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+  </defs>
+  <rect x="10" y="10" width="770" height="540" rx="12" class="d-sis"/>
+  <rect x="790" y="10" width="180" height="540" rx="12" class="d-oper"/>
+  <text x="24" y="32" class="t t-xs t-b k-sis">SISTEMAS · EL GESTOR</text>
+  <text x="804" y="32" class="t t-xs t-b k-oper">RED · LAS OLT</text>
+
+  <rect x="26" y="60" width="124" height="40" rx="8" class="caja"/><text x="88" y="85" text-anchor="middle" class="t t-b">OSS</text>
+  <rect x="26" y="120" width="124" height="40" rx="8" class="caja"/><text x="88" y="145" text-anchor="middle" class="t t-b">Interfaz web</text>
+  <rect x="26" y="180" width="124" height="40" rx="8" class="caja"/><text x="88" y="205" text-anchor="middle" class="t t-b">NOC</text>
+  <line x1="150" y1="80" x2="186" y2="128" class="ln" marker-end="url(#o16d1-fl)"/>
+  <line x1="150" y1="140" x2="186" y2="140" class="ln" marker-end="url(#o16d1-fl)"/>
+  <line x1="150" y1="200" x2="186" y2="152" class="ln" marker-end="url(#o16d1-fl)"/>
+
+  <rect x="188" y="96" width="130" height="88" rx="10" class="c-apl"/>
+  <text x="253" y="126" text-anchor="middle" class="t t-b">API ×2</text>
+  <text x="253" y="146" text-anchor="middle" class="t t-s">detrás de un</text>
+  <text x="253" y="162" text-anchor="middle" class="t t-s">balanceador</text>
+  <line x1="318" y1="128" x2="352" y2="92" class="ln s-apl" marker-end="url(#o16d1-fa)"/>
+  <line x1="318" y1="140" x2="352" y2="180" class="ln s-apl" marker-end="url(#o16d1-fa)"/>
+  <line x1="318" y1="152" x2="352" y2="268" class="ln s-apl" marker-end="url(#o16d1-fa)"/>
+
+  <rect x="354" y="60" width="170" height="62" rx="8" class="caja"/>
+  <text x="368" y="86" class="t t-b">Cola interactiva</text><text x="368" y="106" class="t t-s t-m">altas y cambios de plan</text>
+  <rect x="354" y="150" width="170" height="62" rx="8" class="caja"/>
+  <text x="368" y="176" class="t t-b">Cola masiva</text><text x="368" y="196" class="t t-s t-m">campañas de plantilla</text>
+  <rect x="354" y="240" width="170" height="62" rx="8" class="caja"/>
+  <text x="368" y="266" class="t t-b">Cola de lectura</text><text x="368" y="286" class="t t-s t-m">reconciliación nocturna</text>
+
+  <line x1="524" y1="91" x2="562" y2="91" class="ln" marker-end="url(#o16d1-fl)"/>
+  <line x1="524" y1="181" x2="562" y2="181" class="ln" marker-end="url(#o16d1-fl)"/>
+  <line x1="524" y1="271" x2="562" y2="271" class="ln" marker-end="url(#o16d1-fl)"/>
+  <rect x="564" y="60" width="170" height="62" rx="8" class="c-red"/>
+  <text x="578" y="86" class="t t-b">Trabajadores ×8</text><text x="578" y="106" class="t t-s">prioridad alta</text>
+  <rect x="564" y="150" width="170" height="62" rx="8" class="c-red"/>
+  <text x="578" y="176" class="t t-b">Trabajadores ×4</text><text x="578" y="196" class="t t-s">máx. ½ de las sesiones</text>
+  <rect x="564" y="240" width="170" height="62" rx="8" class="c-red"/>
+  <text x="578" y="266" class="t t-b">Trabajadores ×2</text><text x="578" y="286" class="t t-s">solo leen</text>
+
+  <line x1="734" y1="91" x2="808" y2="96" class="ln" marker-end="url(#o16d1-fl)"/>
+  <line x1="734" y1="181" x2="808" y2="190" class="ln" marker-end="url(#o16d1-fl)"/>
+  <line x1="734" y1="271" x2="808" y2="206" class="ln" marker-end="url(#o16d1-fl)"/>
+  <rect x="810" y="66" width="146" height="62" rx="8" class="caja"/>
+  <text x="824" y="92" class="t t-b">OLT marca A</text><text x="824" y="112" class="t t-s t-m">driver A · A-5.2, A-5.3</text>
+  <rect x="810" y="166" width="146" height="62" rx="8" class="caja"/>
+  <text x="824" y="192" class="t t-b">OLT marca B</text><text x="824" y="212" class="t t-s t-m">driver B · B-21.4</text>
+  <text x="883" y="270" text-anchor="middle" class="t t-b">… hasta 500 OLT</text>
+  <text x="883" y="290" text-anchor="middle" class="t t-s t-m">una fila por OLT</text>
+
+  <path d="M439 302V352H290V396" class="ln ln-d" marker-end="url(#o16d1-fl)"/>
+  <path d="M649 302V352H439" class="ln ln-d"/>
+  <text x="300" y="380" class="t t-s t-m">estado de los trabajos y candado de cada OLT</text>
+
+  <rect x="26" y="398" width="150" height="74" rx="8" class="caja"/>
+  <text x="101" y="424" text-anchor="middle" class="t t-b">Réplica</text><text x="101" y="444" text-anchor="middle" class="t t-s t-m">de lectura: tablero</text><text x="101" y="460" text-anchor="middle" class="t t-s t-m">y reportes</text>
+  <line x1="200" y1="435" x2="178" y2="435" class="ln ln-d" marker-end="url(#o16d1-fl)"/>
+  <rect x="200" y="398" width="180" height="74" rx="8" class="c-tra"/>
+  <text x="290" y="424" text-anchor="middle" class="t t-b">Base principal</text><text x="290" y="444" text-anchor="middle" class="t t-s">PostgreSQL: inventario,</text><text x="290" y="460" text-anchor="middle" class="t t-s">colas y candados</text>
+  <rect x="410" y="398" width="160" height="74" rx="8" class="c-tra"/>
+  <text x="490" y="424" text-anchor="middle" class="t t-b">Base de series</text><text x="490" y="444" text-anchor="middle" class="t t-s">potencias cada</text><text x="490" y="460" text-anchor="middle" class="t t-s">15 minutos</text>
+  <rect x="600" y="398" width="160" height="74" rx="8" class="c-red"/>
+  <text x="680" y="424" text-anchor="middle" class="t t-b">Colectores ×4</text><text x="680" y="444" text-anchor="middle" class="t t-s">cada uno lee</text><text x="680" y="460" text-anchor="middle" class="t t-s">su grupo de OLT</text>
+  <line x1="600" y1="435" x2="572" y2="435" class="ln" marker-end="url(#o16d1-fl)"/>
+  <path d="M883 300V435H762" class="ln" marker-end="url(#o16d1-fl)"/>
+  <text x="890" y="380" class="t t-s t-m">lecturas</text>
+
+  <text x="395" y="520" text-anchor="middle" class="t t-s t-m">Lo que no guarda estado (API, trabajadores, colectores) se multiplica; la verdad vive en una sola base que escribe.</text>
+</svg></div><figcaption><b>El gestor a escala.</b> De izquierda a derecha: quienes piden (el OSS, la interfaz web y el NOC) entran por dos copias de la API detrás de un balanceador. Las órdenes se reparten en tres colas: interactiva, masiva y de lectura, cada una con su grupo de trabajadores. Todos los trabajadores piden el candado de la OLT en la base antes de tocarla, y llegan a las 500 OLT por su driver. Abajo, la base principal con su réplica de lectura, y los colectores, que escriben las potencias en una base de series de tiempo aparte. La franja de sistemas es el gestor; la de red, las OLT.</figcaption></figure><div class="prose"><p>Pruébalo. Empieza con las 20 OLT del primer año, sube a 48 y después a 500, y mira qué pieza se pone roja primero. Cada arreglo tiene su costo: más trabajadores castigan a la cola si la cola sigue en un archivo.</p></div><div class="lab" id="16-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Crece la red</h3></div><p class="hint">Mueve el número de OLT de 20 a 500 y mira la carga de los trabajadores, la cola, el colector y la base de datos. Cuando algo pase del 100 %, arréglalo: más trabajadores, más colectores, PostgreSQL en lugar de SQLite o las potencias en una base aparte. Enciende la campaña masiva de la noche y compara cuánto espera un alta con una cola y con colas separadas.</p><style>
+[id="16-lab-1"] .o16a-barras{display:grid;gap:10px}
+[id="16-lab-1"] .o16a-fila{display:grid;grid-template-columns:minmax(96px,150px) 1fr 64px;gap:10px;align-items:center;font:500 .86rem var(--f-display)}
+[id="16-lab-1"] .o16a-pista{position:relative;height:22px;background:var(--paper);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+[id="16-lab-1"] .o16a-pista i{position:absolute;left:0;top:0;bottom:0;background:var(--good);transition:width .3s}
+[id="16-lab-1"] .o16a-pista i.o16a-medio{background:var(--accent)}
+[id="16-lab-1"] .o16a-pista i.o16a-rojo{background:var(--warm)}
+[id="16-lab-1"] .o16a-pista b{position:absolute;top:0;bottom:0;left:33.33%;border-left:2px dashed var(--ink);opacity:.55}
+[id="16-lab-1"] .o16a-pct{font-family:var(--f-mono);text-align:right}
+[id="16-lab-1"] .o16a-checks{display:flex;flex-wrap:wrap;gap:8px 18px;font:500 .86rem var(--f-display)}
+[id="16-lab-1"] .o16a-checks label{display:flex;gap:6px;align-items:center}
+@media (prefers-reduced-motion: reduce){[id="16-lab-1"] .o16a-pista i{transition:none}}
+</style>
+<div class="ctls">
+  <label class="ctl">OLT que maneja el gestor <output id="o16a-nv">20</output><input type="range" id="o16a-n" min="0" max="6" step="1" value="0" aria-label="Número de OLT"></label>
+  <label class="ctl">Trabajadores <output id="o16a-wv">4</output><input type="range" id="o16a-w" min="1" max="60" step="1" value="4" aria-label="Número de trabajadores"></label>
+  <label class="ctl">Colectores (10 OLT a la vez cada uno) <output id="o16a-kv">1</output><input type="range" id="o16a-k" min="1" max="10" step="1" value="1" aria-label="Número de colectores"></label>
+</div>
+<div class="opciones">
+  <label>Base de datos de la cola y el inventario
+    <select id="o16a-db"><option value="sqlite">SQLite (un archivo)</option><option value="pg">PostgreSQL (servidor)</option></select>
+  </label>
+  <label>Dónde se guardan las potencias
+    <select id="o16a-ser"><option value="misma">en la base principal</option><option value="aparte">en una base de series aparte</option></select>
+  </label>
+</div>
+<div class="o16a-checks">
+  <label><input type="checkbox" id="o16a-mas"> Campaña masiva esta noche (20.000 cambios)</label>
+  <label><input type="checkbox" id="o16a-sep"> Colas separadas por tipo de trabajo</label>
+</div>
+<div class="o16a-barras" id="o16a-barras" aria-hidden="true"></div>
+<p class="legend"><span><i style="background:var(--good)"></i>holgado</span><span><i style="background:var(--accent)"></i>más del 70 %</span><span><i style="background:var(--warm)"></i>saturado (más del 100 %)</span><span>la línea punteada marca el 100 %</span></p>
+<div class="readout texto" id="o16a-out" aria-live="polite"></div>
+<p class="hint">Números de ejemplo: unas 2.000 ONT por OLT, 5 trabajos por OLT en la hora pico, 20 s de consola por trabajo, 60 s para leer las potencias de una OLT, un ciclo de 15 minutos, y capacidades de ejemplo de 30 operaciones de cola por segundo y 500 escrituras por segundo para SQLite (2.000 y 5.000 para PostgreSQL).</p></div></section>
+<section><h2>Alta disponibilidad: si el gestor se cae, las ONT siguen navegando</h2><div class="prose"><p><b>Alta disponibilidad</b> (<i>high availability</i>) es diseñar un sistema para que siga funcionando, o vuelva rápido, cuando una de sus piezas falla. Antes de gastar en ella hay que contestar una pregunta: <b>¿qué se pierde, exactamente, si el gestor se cae?</b></p><p>La respuesta es la mejor noticia del curso. El gestor <b>no está en el camino del tráfico</b>. La configuración que escribió vive en la OLT: los perfiles, los puertos de servicio, las VLAN de cada ONT. La sesión del cliente la abre el <b>BNG</b> (<i>Broadband Network Gateway</i>, puerta de enlace de banda ancha) después de preguntarle a <b>RADIUS</b> (<i>Remote Authentication Dial-In User Service</i>, servicio de autenticación remota de usuarios) qué plan tiene esa línea (en <a href="https://aaramirez.github.io/bng/temario.html" target="_blank" rel="noopener">«BNG»</a>). Si el gestor se apaga a las tres de la tarde, Elena sigue en su videollamada, Carmen sigue hablando por teléfono y las 205 casas de Las Acacias siguen navegando, igual que el resto de la red.</p><p>Lo que se pierde es <b>la capacidad de cambiar y de ver</b>:</p><ul><li>Las altas nuevas: el técnico conecta la ONT y nadie la autoriza.</li><li>Los cambios de plan, las bajas y, si el operador corta en la fibra, los cortes y las reconexiones.</li><li>El autodescubrimiento, el tablero de potencias y las alarmas propias del gestor (el <b>NMS</b>, <i>Network Management System</i> o sistema de gestión de red, sigue vigilando la red por su cuenta).</li><li>La reconciliación: la deriva se acumula hasta que vuelva.</li></ul><p>Por eso la pregunta útil no es «¿cómo hacemos para que nunca se caiga?», sino <b>«¿cuánto tiempo sin cambios aguanta el negocio, y cuántos trabajos podemos perder?»</b>. Fibra Ejemplo hace unas 150 instalaciones por día; una hora sin gestor atrasa unas diez, que se recuperan solas si la cola es durable. Un día sin gestor deja cuadrillas enteras esperando. Con esas cuentas se decide cuánto invertir.</p></div><figure class="fig fig-esquema" id="16-diagrama-2"><div class="lienzo"><svg viewBox="0 0 900 440" style="min-width:720px" role="img" aria-label="Lo que sigue y lo que se detiene cuando el gestor se cae: arriba, el camino del servicio de Elena, de su ONT a la OLT-NORTE-1, al BNG-NORTE-1 con RADIUS y a Internet, sigue funcionando; abajo, el gestor apagado, unido a la OLT solo por una línea punteada de configuración, y las cinco cosas que se detienen: altas nuevas, cambios de plan y bajas, descubrimiento de ONT, tablero de potencias y reconciliación">
+  <defs>
+    <marker id="o16d2-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--muted)"/></marker>
+  </defs>
+  <rect x="10" y="10" width="880" height="150" rx="12" class="d-oper"/>
+  <text x="26" y="34" class="t t-xs t-b k-oper">CAMINO DEL SERVICIO</text>
+  <text x="874" y="34" text-anchor="end" class="t t-b k-enl">sigue funcionando</text>
+  <rect x="36" y="62" width="150" height="62" rx="8" class="c-enl"/>
+  <text x="111" y="88" text-anchor="middle" class="t t-b">ONT de Elena</text><text x="111" y="108" text-anchor="middle" class="t t-s t-mono">0/5/3/1</text>
+  <line x1="186" y1="93" x2="256" y2="93" class="ln s-fis" style="stroke-width:3"/>
+  <rect x="256" y="62" width="170" height="62" rx="8" class="c-enl"/>
+  <text x="341" y="88" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-1</text><text x="341" y="108" text-anchor="middle" class="t t-s">guarda su configuración</text>
+  <line x1="426" y1="93" x2="486" y2="93" class="ln"/>
+  <rect x="486" y="62" width="170" height="62" rx="8" class="c-enl"/>
+  <text x="571" y="88" text-anchor="middle" class="t t-b t-mono">BNG-NORTE-1</text><text x="571" y="108" text-anchor="middle" class="t t-s">sesión y plan con RADIUS</text>
+  <line x1="656" y1="93" x2="716" y2="93" class="ln"/>
+  <rect x="716" y="62" width="150" height="62" rx="8" class="c-enl"/>
+  <text x="791" y="98" text-anchor="middle" class="t t-b">Internet</text>
+
+  <path d="M140 250V190H341V126" class="ln ln-d" marker-end="url(#o16d2-fl)"/>
+  <text x="152" y="184" class="t t-s t-m">solo configura (no pasa tráfico)</text>
+
+  <rect x="10" y="200" width="880" height="230" rx="12" class="d-sis"/>
+  <text x="26" y="224" class="t t-xs t-b k-sis">EL GESTOR</text>
+  <rect x="40" y="250" width="200" height="80" rx="10" class="caja" style="stroke-dasharray:5 4"/>
+  <text x="140" y="284" text-anchor="middle" class="t t-b">Gestor de OLT</text>
+  <text x="140" y="306" text-anchor="middle" class="t k-warm t-b">apagado</text>
+  <text x="270" y="244" class="t t-s t-m">se detiene:</text>
+  <rect x="270" y="254" width="112" height="66" rx="8" class="caja"/><text x="326" y="282" text-anchor="middle" class="t t-b">Altas</text><text x="326" y="302" text-anchor="middle" class="t t-s t-m">nuevas</text>
+  <rect x="390" y="254" width="112" height="66" rx="8" class="caja"/><text x="446" y="282" text-anchor="middle" class="t t-b">Cambios</text><text x="446" y="302" text-anchor="middle" class="t t-s t-m">de plan y bajas</text>
+  <rect x="510" y="254" width="112" height="66" rx="8" class="caja"/><text x="566" y="282" text-anchor="middle" class="t t-b">Descubrir</text><text x="566" y="302" text-anchor="middle" class="t t-s t-m">ONT nuevas</text>
+  <rect x="630" y="254" width="112" height="66" rx="8" class="caja"/><text x="686" y="282" text-anchor="middle" class="t t-b">Tablero</text><text x="686" y="302" text-anchor="middle" class="t t-s t-m">de potencias</text>
+  <rect x="750" y="254" width="112" height="66" rx="8" class="caja"/><text x="806" y="282" text-anchor="middle" class="t t-b">Reconciliar</text><text x="806" y="302" text-anchor="middle" class="t t-s t-m">la deriva</text>
+  <text x="40" y="372" class="t t-b">Regla: el gestor está al lado del tráfico, nunca en el medio.</text>
+  <text x="40" y="398" class="t t-m">Se pierde la capacidad de cambiar y de ver; el servicio de los clientes sigue.</text>
+</svg></div><figcaption><b>Lo que sigue y lo que se detiene.</b> Arriba, el camino del servicio: la ONT de Elena, la <code>OLT-NORTE-1</code>, el <code>BNG-NORTE-1</code> con RADIUS e Internet, todo en verde, con el rótulo «sigue funcionando». Abajo, el gestor apagado, unido a la OLT por una línea punteada que dice «solo configura»: de él cuelgan las cinco cosas que se detienen (altas, cambios de plan, descubrimiento, tablero de potencias y reconciliación). Al costado, la regla: el gestor está al lado del tráfico, nunca en el medio.</figcaption></figure><div class="prose"><h3>Dos copias, una sola verdad</h3><p>Con esas cuentas, Fibra Ejemplo elige un diseño sencillo: <b>dos copias de cada pieza sin estado</b> (API, trabajadores y colectores) en dos máquinas distintas, y la base de datos con una <b>réplica</b> en otra máquina, lista para tomar el lugar de la principal. Si cae una máquina, la otra sigue; si cae la base principal, se promueve la réplica en minutos.</p><p>El peligro de las dos copias es que crean que las dos mandan. Si la red entre ellas se corta y cada una sigue tomando trabajos con su propia base, a la vuelta hay dos historias distintas de la misma OLT: un <b>cerebro partido</b> (<i>split brain</i>). La protección es que la verdad esté en un solo lugar: una sola base que escribe a la vez, y los candados de OLT dentro de ella. Una copia que no puede llegar a la base no trabaja.</p><h3>Peor que caído: un gestor que trabaja mal</h3><p>Hay una falla más peligrosa que la caída: un gestor sano que hace algo equivocado muy rápido. Un error en una plantilla, una reconciliación que decide que «sobran» mil ONT, un driver que confunde dos posiciones. Por eso el gestor lleva un <b>freno de mano</b>: un límite de cambios destructivos por minuto y por OLT (por ejemplo, no más de diez bajas por minuto en una OLT sin una aprobación humana) y un interruptor general que deja todo en solo lectura. El <a href="15-seguridad.html">capítulo 15</a> lo usa también como defensa ante una cuenta robada.</p><p>Ahora apágalo a propósito, con trabajos en la fila.</p></div><div class="lab" id="16-lab-3"><div class="lab-title"><span class="tag">Laboratorio</span><h3>El gestor se cae</h3></div><p class="hint">Hay cincuenta trabajos en la cola: altas de Las Acacias y el cambio de plan de Elena. Elige si la cola es durable (en la base) o vive en memoria, y si las tareas son idempotentes. Aprieta «Se cae», mueve cuánto tiempo queda apagado y después «Vuelve». Mira qué les pasa a las ONT en servicio, a los trabajos que estaban en curso y a los que esperaban.</p><style>
+[id="16-lab-3"] .o16c-grilla{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:4px;max-width:380px}
+[id="16-lab-3"] .o16c-grilla span{aspect-ratio:1;border-radius:4px;border:1px solid var(--line);background:var(--paper);display:grid;place-items:center;font:700 .62rem var(--f-mono);color:var(--card)}
+[id="16-lab-3"] .o16c-hecho{background:var(--good)!important;border-color:var(--good)!important}
+[id="16-lab-3"] .o16c-curso{background:var(--accent)!important;border-color:var(--accent)!important}
+[id="16-lab-3"] .o16c-pend{background:var(--card)!important;border-color:var(--muted)!important;color:var(--muted)!important}
+[id="16-lab-3"] .o16c-perdido{background:var(--grid)!important;border-style:dashed!important;color:var(--muted)!important}
+[id="16-lab-3"] .o16c-muerto{background:var(--warm)!important;border-color:var(--warm)!important}
+[id="16-lab-3"] .o16c-elena{outline:2px solid var(--ink);outline-offset:1px}
+[id="16-lab-3"] .o16c-fila{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font:500 .86rem var(--f-display)}
+[id="16-lab-3"] .o16c-servicio{padding:8px 12px;border-radius:8px;background:var(--good-soft);color:var(--good);font:600 .9rem var(--f-display)}
+</style>
+<div class="opciones">
+  <label>Dónde vive la cola
+    <select id="o16c-cola"><option value="durable">en la base (durable)</option><option value="memoria">en la memoria del proceso</option></select>
+  </label>
+  <label>Las tareas
+    <select id="o16c-idem"><option value="si">son idempotentes</option><option value="no">no son idempotentes</option></select>
+  </label>
+</div>
+<div class="ctls">
+  <label class="ctl">Tiempo apagado <output id="o16c-tv">30 min</output><input type="range" id="o16c-t" min="1" max="120" step="1" value="30" aria-label="Minutos que el gestor queda apagado"></label>
+</div>
+<div class="btns" role="group" aria-label="Momento">
+  <button type="button" id="o16c-b0" aria-pressed="true">Antes</button>
+  <button type="button" id="o16c-b1" aria-pressed="false">Se cae</button>
+  <button type="button" id="o16c-b2" aria-pressed="false">Vuelve</button>
+</div>
+<div class="o16c-fila"><span class="o16c-servicio" id="o16c-srv">205 ONT de Las Acacias navegando</span></div>
+<div class="o16c-grilla" id="o16c-g" aria-hidden="true"></div>
+<p class="legend"><span><i style="background:var(--good)"></i>hecho</span><span><i style="background:var(--accent)"></i>en curso</span><span><i style="background:var(--card);border:1px solid var(--muted)"></i>esperando</span><span><i style="background:var(--grid);border:1px dashed var(--muted)"></i>perdido</span><span><i style="background:var(--warm)"></i>muerto: lo revisa una persona</span><span>E = cambio de plan de Elena</span></p>
+<div class="readout texto" id="o16c-out" aria-live="polite"></div>
+<p class="hint">Ejemplo con 4 trabajadores, 20 s por trabajo y arriendos de 5 minutos. Cuando se cae, 18 trabajos están hechos, 4 en curso (uno es el de Elena) y 28 esperan. En 2 de los 4 en curso (dos altas) el trabajador ya había creado la ONT y le faltaba el puerto de servicio.</p></div></section>
+<section><h2>La pirámide de pruebas: unidades, drivers contra OLT simuladas y una OLT real</h2><div class="prose"><p>El gestor puede cambiar toda la red de acceso, y no hay una OLT de sobra para equivocarse. La forma de probarlo con confianza y sin tardar una semana es la <b>pirámide de pruebas</b> (<i>test pyramid</i>): muchas pruebas rápidas y baratas abajo, pocas lentas y realistas arriba.</p><ol class="steps"><li><span><b>Pruebas unitarias</b> (<i>unit tests</i>), la base. Prueban una función sola, sin red: que la plantilla <b>TextFSM</b> (una biblioteca que convierte texto de consola en tablas con plantillas de reglas) de <code>B-21.4</code> convierta una salida guardada de <code>show pon onu all 1/1/3</code> en la lista correcta, que la plantilla <code>hogar-500.yaml</code> genere los comandos esperados para cada marca, que el decodificador del índice <b>SNMP</b> (<i>Simple Network Management Protocol</i>, protocolo simple de gestión de red) del <a href="04-snmp.html">capítulo 4</a> devuelva <code>0/5/3/5</code> para Carmen. Son cientos y corren en segundos en cada cambio.</span></li><li><span><b>Pruebas de contrato</b> (<i>contract tests</i>) de cada driver contra su OLT simulada, las de <code>tests/contrato/</code> del <a href="06-el-driver-por-marca.html">capítulo 6</a>. La misma batería para todas las marcas: listar, autorizar, autorizar dos veces sin duplicar, aplicar un plan, leer potencias, borrar y leer la configuración. Se corren por cada pareja de driver y firmware simulado, en minutos.</span></li><li><span><b>Pruebas de integración</b> (<i>integration tests</i>): el gestor entero, con su base y varias OLT simuladas, recibiendo una orden por la API y dejándola en la OLT. Prueban que las piezas se hablan bien entre sí: la cola, los candados, los reintentos. Son pocas y tardan más.</span></li><li><span><b>Laboratorio con una OLT real</b>, en la punta. Una OLT de cada marca en un rack de pruebas, con un par de ONT de verdad. Ahí aparece lo que ningún simulador imita: los tiempos reales de la tarjeta de control, un mensaje de alarma que se cuela en la mitad de una salida, una ONT que tarda en registrarse. Se corre antes de cada versión, a veces con alguien mirando.</span></li></ol><p>La pirámide tiene una parte que muchos olvidan: <b>el simulador también se mantiene</b>. La OLT simulada del curso es útil mientras se comporte como la real; cada vez que el laboratorio encuentra una diferencia, se agrega al simulador y se convierte en una prueba de contrato. Las <b>sesiones</b> (<i>sessions</i>) grabadas en el laboratorio (la técnica de grabar y reproducir del <a href="06-el-driver-por-marca.html">capítulo 6</a>) son la materia prima.</p></div><figure class="fig fig-esquema" id="16-diagrama-3"><div class="lienzo"><svg viewBox="40 20 820 440" style="min-width:680px" role="img" aria-label="Pirámide de pruebas del gestor, de abajo arriba: pruebas unitarias, unas 800 que tardan segundos y corren en cada cambio; pruebas de contrato de cada driver contra su OLT simulada, unas 40 por marca y firmware, en minutos; pruebas de integración con el gestor, la base y tres OLT simuladas, una veintena en unos diez minutos; y el laboratorio con una OLT real, unos diez casos que llevan horas antes de cada versión. En la punta, separado, el piloto en una sola OLT de producción. Hacia abajo, más rápidas y baratas; hacia arriba, más parecidas a la red">
+  <defs>
+    <marker id="o16d3-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--muted)"/></marker>
+  </defs>
+  <rect x="380" y="34" width="140" height="46" rx="8" class="caja" style="stroke-dasharray:5 4"/>
+  <text x="450" y="54" text-anchor="middle" class="t t-b">Piloto</text><text x="450" y="71" text-anchor="middle" class="t t-s t-m">1 OLT de producción</text>
+  <path d="M370 180L410 100H490L530 180Z" class="c-fis"/>
+  <text x="450" y="134" text-anchor="middle" class="t t-b">Laboratorio</text>
+  <text x="450" y="154" text-anchor="middle" class="t t-s">OLT real · ~10 · horas</text>
+  <path d="M310 260L370 180H530L590 260Z" class="c-apl"/>
+  <text x="450" y="214" text-anchor="middle" class="t t-b">Integración</text>
+  <text x="450" y="234" text-anchor="middle" class="t t-s">gestor + base + 3 OLT · ~20 · 10 min</text>
+  <path d="M250 340L310 260H590L650 340Z" class="c-tra"/>
+  <text x="450" y="294" text-anchor="middle" class="t t-b">Contrato de cada driver</text>
+  <text x="450" y="314" text-anchor="middle" class="t t-s">contra su OLT simulada · ~40 por marca y firmware · minutos</text>
+  <path d="M190 420L250 340H650L710 420Z" class="c-red"/>
+  <text x="450" y="374" text-anchor="middle" class="t t-b">Unitarias</text>
+  <text x="450" y="394" text-anchor="middle" class="t t-s">parsers, plantillas, índices SNMP · ~800 · segundos · en cada cambio</text>
+  <line x1="110" y1="110" x2="110" y2="410" class="ln" style="stroke-width:2" marker-end="url(#o16d3-fl)"/>
+  <text x="110" y="446" text-anchor="middle" class="t t-s t-m">más rápidas y baratas</text>
+  <line x1="790" y1="410" x2="790" y2="110" class="ln" style="stroke-width:2" marker-end="url(#o16d3-fl)"/>
+  <text x="790" y="96" text-anchor="middle" class="t t-s t-m">más parecidas a la red</text>
+</svg></div><figcaption><b>La pirámide de pruebas del gestor.</b> Cuatro pisos, de abajo arriba: unitarias (unas 800, segundos, en cada cambio), contrato de cada driver contra su OLT simulada (unas 40 por marca y firmware, minutos), integración con el gestor entero y tres OLT simuladas (una veintena, unos diez minutos) y laboratorio con una OLT real (unos diez casos, horas, antes de cada versión). En la punta, separada, la prueba que no es prueba: el piloto en una sola OLT de producción. A la izquierda, una flecha hacia abajo: más rápidas y baratas; a la derecha, hacia arriba: más parecidas a la red.</figcaption></figure></section>
+<section><h2>La matriz de compatibilidad: marca, modelo y firmware frente a versión del gestor</h2><div class="prose"><p>Con dos marcas, varios modelos y varios firmwares en la red, la pregunta «¿el gestor funciona con esta OLT?» no tiene una respuesta de sí o no. Tiene una tabla: la <b>matriz de compatibilidad</b> (<i>compatibility matrix</i>). En las filas, cada combinación de marca, modelo y firmware que hay en la red o que va a llegar; en las columnas, cada versión del gestor. En cada celda, uno de tres estados:</p><ul><li><b>Probado</b>: pasó la batería de contrato contra el simulador de ese firmware <b>y</b> el laboratorio con una OLT real.</li><li><b>Solo simulado</b>: pasó el contrato, pero nadie lo probó todavía con una OLT real.</li><li><b>No soportado</b>: falló alguna prueba o nadie la corrió.</li></ul><p>La matriz no es un documento para leer: es un dato que el gestor <b>usa</b>. Cada vez que el driver se conecta a una OLT, lee su versión de firmware (<code>display version</code> en la marca A, <code>show version</code> en la marca B) y la busca en la matriz de su propia versión. Si la celda dice «probado», trabaja normal. Si dice otra cosa, la OLT queda en <b>solo lectura</b>: el gestor la sigue mirando y muestra sus potencias, pero no le manda un solo cambio, y avisa al <b>NOC</b> (<i>Network Operations Center</i>, centro de operaciones de red), el equipo que vigila la red día y noche. Así se cumple la regla que cierra el capítulo: nunca se toca una OLT con un driver que no pasó sus pruebas.</p><div class="tbl"><table><thead><tr><th>OLT de ejemplo</th><th>Firmware</th><th>Gestor 1.4 (en producción)</th><th>Gestor 1.5 (candidato)</th></tr></thead><tbody><tr><td><code>OLT-NORTE-1</code> y otras de la marca A</td><td><code>A-5.2</code></td><td>probado</td><td>probado</td></tr><tr><td>Marca A, actualizadas en otra central</td><td><code>A-5.3</code></td><td>probado</td><td>probado</td></tr><tr><td><code>OLT-NORTE-3</code> y otras de la marca B</td><td><code>B-21.4</code></td><td>probado</td><td>por probar</td></tr><tr><td>Marca B, firmware nuevo</td><td><code>B-22.1</code></td><td>no soportado</td><td>por probar</td></tr></tbody></table></div><p>La matriz también ordena las conversaciones entre áreas. El área de red ya no pregunta «¿puedo actualizar la OLT?»; mira la tabla. Y la fila del firmware nuevo convierte un riesgo difuso en una lista de trabajo para Tomás.</p></div><div class="lab" id="16-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Matriz de compatibilidad</h3></div><p class="hint">Elige el firmware de la <code>OLT-NORTE-3</code> y la versión del gestor, y corre la batería de contrato del driver de la marca B. Mira qué pruebas fallan con <code>B-22.1</code>, qué dice la consola simulada en cada falla y cómo cambia la celda de la matriz. Prueba también la versión «borrador» de Tomás: arregla el firmware nuevo, pero fíjate qué rompe en el viejo.</p><style>
+[id="16-lab-2"] .o16b-pruebas{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+[id="16-lab-2"] .o16b-pruebas li{display:grid;grid-template-columns:64px 1fr;gap:10px;align-items:start;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);font:500 .86rem var(--f-display)}
+[id="16-lab-2"] .o16b-pruebas code{font-family:var(--f-mono);font-size:.82rem}
+[id="16-lab-2"] .o16b-est{font:700 .72rem var(--f-mono);text-align:center;padding:3px 0;border-radius:4px;color:var(--card)}
+[id="16-lab-2"] .o16b-ok{background:var(--good)}
+[id="16-lab-2"] .o16b-mal{background:var(--warm)}
+[id="16-lab-2"] .o16b-esp{background:var(--muted)}
+[id="16-lab-2"] .o16b-det{display:block;color:var(--muted);font-size:.8rem;margin-top:2px;overflow-wrap:anywhere}
+[id="16-lab-2"] table{border-collapse:collapse;width:100%;font:500 .84rem var(--f-display)}
+[id="16-lab-2"] th,[id="16-lab-2"] td{border:1px solid var(--line);padding:6px 8px;text-align:left}
+[id="16-lab-2"] td.o16b-c-ok{background:var(--good-soft);color:var(--good);font-weight:700}
+[id="16-lab-2"] td.o16b-c-mal{background:var(--warm-soft);color:var(--warm);font-weight:700}
+[id="16-lab-2"] td.o16b-c-sel{outline:2px solid var(--accent);outline-offset:-2px}
+</style>
+<div class="opciones">
+  <label>Firmware de la OLT-NORTE-3 simulada
+    <select id="o16b-fw"><option value="B-21.4">B-21.4 (el de hoy)</option><option value="B-22.1">B-22.1 (el nuevo)</option></select>
+  </label>
+  <label>Versión del gestor (driver de la marca B)
+    <select id="o16b-dv"><option value="1.4">1.4, en producción</option><option value="1.5b">1.5 borrador de Tomás</option><option value="1.5">1.5 con rama por versión</option></select>
+  </label>
+</div>
+<div class="btns"><button type="button" id="o16b-run">Correr la batería de contrato</button></div>
+<ul class="o16b-pruebas" id="o16b-lista" aria-label="Resultado de cada prueba de contrato"></ul>
+<div class="tbl"><table aria-label="Matriz de compatibilidad">
+  <thead><tr><th>Firmware</th><th>Gestor 1.4</th><th>Gestor 1.5 borrador</th><th>Gestor 1.5</th></tr></thead>
+  <tbody id="o16b-mat"></tbody>
+</table></div>
+<div class="readout texto" id="o16b-out" aria-live="polite"></div>
+<p class="hint">Las filas de la marca A vienen de los capítulos anteriores: el driver ya tiene la plantilla de <code>A-5.3</code>, la de la columna que se movió.</p></div></section>
+<section><h2>Cuando un fabricante publica firmware nuevo: probar el driver antes que la red</h2><div class="prose"><p>Volvamos al correo del lunes. El área de red quiere <code>B-22.1</code> porque corrige una falla de la tarjeta de control. Las notas del fabricante dicen, entre otras cosas, que «se mejoró la precisión de las lecturas ópticas» y que «se normalizaron los nombres de algunos comandos». Para un técnico que entra por consola son buenas noticias. Para un driver que vive de leer texto, son tres pruebas rotas esperando a pasar.</p><p>El camino que sigue Fibra Ejemplo tiene un orden fijo:</p><ol class="steps"><li><span><b>El firmware llega primero al laboratorio</b>, nunca a la red. Tomás lo instala en la OLT de pruebas de la marca B y corre a mano los comandos que usa el driver, grabando cada sesión.</span></li><li><span><b>Las diferencias pasan al simulador.</b> Con lo grabado, la OLT simulada aprende a comportarse como <code>B-22.1</code>: con eso, cualquiera del equipo puede reproducir el problema en su computadora.</span></li><li><span><b>La batería de contrato dice qué se rompió.</b> En este caso, tres pruebas: la potencia ahora llega en centésimas de <b>dBm</b> (decibelios referidos a un milivatio, la unidad de la potencia óptica) (<code>-2140</code> en lugar de <code>-21.40</code>), el comando de las ONT sin configurar cambió de nombre y borrar una ONT ahora pide confirmación (<code>Confirm? [y/n]</code>), así que el driver se queda esperando un <i>prompt</i> que nunca llega.</span></li><li><span><b>El driver se corrige con una rama por versión.</b> La versión nueva del driver pregunta el firmware y elige la plantilla y los comandos de cada uno. Tiene que pasar la batería con <code>B-21.4</code> <b>y</b> con <code>B-22.1</code>, porque durante meses las dos versiones conviven en la red.</span></li><li><span><b>La matriz se actualiza</b> y la versión del gestor que soporta <code>B-22.1</code> se despliega <b>antes</b> de que se actualice ninguna OLT.</span></li><li><span><b>Piloto en una OLT.</b> El jueves, la red actualiza solo la <code>OLT-NORTE-3</code>. El gestor la reconoce, la celda dice «probado» y una alta de prueba la confirma. Las demás OLT de la marca B siguen en las ventanas de las semanas siguientes.</span></li></ol></div><figure class="fig fig-flujo" id="16-diagrama-4"><div class="lienzo"><svg viewBox="0 0 920 590" style="min-width:740px" role="img" aria-label="Flujo de un firmware nuevo, del correo a la red: el fabricante publica B-22.1; Tomás lo instala en la OLT de laboratorio y graba las sesiones; las diferencias pasan al simulador de la integración continua; la batería de contrato marca tres fallas; Tomás sube el driver 1.5 con una rama por versión, que pasa con B-21.4 y B-22.1; la matriz marca B-22.1 como probado; en la ventana del jueves el área de red actualiza solo la OLT-NORTE-3 y el gestor la acepta; el resto de las OLT de la marca B se actualiza en ventanas siguientes. Fases: descubrir, corregir, aprobar y desplegar">
+  <defs>
+    <marker id="o16d4-fa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="o16d4-fr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker>
+    <marker id="o16d4-fw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--warm)"/></marker>
+    <marker id="o16d4-fe" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-enl)"/></marker>
+  </defs>
+  <rect x="10" y="14" width="120" height="56" rx="10" class="caja"/><text x="70" y="38" text-anchor="middle" class="t t-b">Fabricante</text><text x="70" y="56" text-anchor="middle" class="t t-s t-m">marca B</text>
+  <rect x="140" y="14" width="120" height="56" rx="10" class="c-apl"/><text x="200" y="38" text-anchor="middle" class="t t-b">Tomás</text><text x="200" y="56" text-anchor="middle" class="t t-s">driver B</text>
+  <rect x="270" y="14" width="120" height="56" rx="10" class="caja"/><text x="330" y="38" text-anchor="middle" class="t t-b">OLT de</text><text x="330" y="56" text-anchor="middle" class="t t-b">laboratorio</text>
+  <rect x="400" y="14" width="120" height="56" rx="10" class="c-red"/><text x="460" y="38" text-anchor="middle" class="t t-b">Integración</text><text x="460" y="56" text-anchor="middle" class="t t-s">CI + OLT simulada</text>
+  <rect x="530" y="14" width="120" height="56" rx="10" class="c-tra"/><text x="590" y="38" text-anchor="middle" class="t t-b">Matriz</text><text x="590" y="56" text-anchor="middle" class="t t-s">de compatibilidad</text>
+  <rect x="660" y="14" width="120" height="56" rx="10" class="caja"/><text x="720" y="38" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-3</text><text x="720" y="56" text-anchor="middle" class="t t-s t-m">producción</text>
+  <line x1="70" y1="70" x2="70" y2="550" class="vida"/>
+  <line x1="200" y1="70" x2="200" y2="550" class="vida"/>
+  <line x1="330" y1="70" x2="330" y2="550" class="vida"/>
+  <line x1="460" y1="70" x2="460" y2="550" class="vida"/>
+  <line x1="590" y1="70" x2="590" y2="550" class="vida"/>
+  <line x1="720" y1="70" x2="720" y2="550" class="vida"/>
+
+  <text x="78" y="112" class="t t-s">① publica <tspan class="t-mono t-b">B-22.1</tspan></text>
+  <line x1="70" y1="120" x2="198" y2="120" class="ln s-apl" style="stroke-width:2" marker-end="url(#o16d4-fa)"/>
+  <text x="208" y="162" class="t t-s">② lo instala y graba</text>
+  <line x1="200" y1="170" x2="328" y2="170" class="ln s-apl" style="stroke-width:2" marker-end="url(#o16d4-fa)"/>
+  <text x="208" y="212" class="t t-s">③ las diferencias pasan al simulador</text>
+  <line x1="200" y1="220" x2="458" y2="220" class="ln s-apl" style="stroke-width:2" marker-end="url(#o16d4-fa)"/>
+  <text x="208" y="262" class="t t-s k-warm t-b">④ fallan 3: potencia, autofind, borrar</text>
+  <line x1="460" y1="270" x2="202" y2="270" class="ln s-warm" style="stroke-width:2" marker-end="url(#o16d4-fw)"/>
+  <text x="208" y="322" class="t t-s">⑤ driver 1.5: pasa <tspan class="t-mono">B-21.4</tspan> y <tspan class="t-mono">B-22.1</tspan></text>
+  <line x1="200" y1="330" x2="458" y2="330" class="ln s-red" style="stroke-width:2.4" marker-end="url(#o16d4-fr)"/>
+  <text x="468" y="372" class="t t-s">⑥ <tspan class="t-mono">B-22.1</tspan> probado</text>
+  <line x1="460" y1="380" x2="588" y2="380" class="ln s-red" style="stroke-width:2" marker-end="url(#o16d4-fr)"/>
+
+  <line x1="10" y1="410" x2="790" y2="410" class="ln ln-d"/>
+  <text x="10" y="430" class="t t-xs t-b t-m">VENTANA DEL JUEVES</text>
+
+  <text x="598" y="456" class="t t-s">⑦ la red la actualiza;</text>
+  <text x="598" y="472" class="t t-s">el gestor la acepta</text>
+  <line x1="590" y1="482" x2="718" y2="482" class="ln s-enl" style="stroke-width:2.4" marker-end="url(#o16d4-fe)"/>
+  <path d="M720 508h40v24h-38" class="ln s-enl" style="stroke-width:2" marker-end="url(#o16d4-fe)"/>
+  <text x="710" y="526" text-anchor="end" class="t t-s">⑧ el resto de la marca B, en ventanas siguientes</text>
+
+  <g class="t t-xs t-b">
+    <path d="M808 100v130" class="ln s-apl" style="stroke-width:3"/><text x="818" y="160" class="k-apl">DESCUBRIR</text><text x="818" y="174" class="t-m">laboratorio</text>
+    <path d="M808 250v90" class="ln s-red" style="stroke-width:3"/><text x="818" y="292" class="k-red">CORREGIR</text><text x="818" y="306" class="t-m">el driver</text>
+    <path d="M808 360v30" class="ln s-tra" style="stroke-width:3"/><text x="818" y="380" class="k-tra">APROBAR</text>
+    <path d="M808 440v100" class="ln s-enl" style="stroke-width:3"/><text x="818" y="486" class="k-enl">DESPLEGAR</text><text x="818" y="500" class="t-m">una OLT</text><text x="818" y="514" class="t-m">primero</text>
+  </g>
+  <text x="400" y="578" text-anchor="middle" class="t t-s t-m">El firmware llega a la red solo después de que la matriz dice «probado» para el gestor en producción.</text>
+</svg></div><figcaption><b>Un firmware nuevo, del correo a la red.</b> Seis participantes: el fabricante, Tomás, la OLT de laboratorio, la integración continua con la OLT simulada, la matriz de compatibilidad y la <code>OLT-NORTE-3</code>; el tiempo corre hacia abajo. ① El fabricante publica <code>B-22.1</code>. ② Tomás lo instala en el laboratorio y graba las sesiones. ③ Las diferencias pasan al simulador. ④ La batería de contrato marca tres fallas. ⑤ Tomás sube el driver con una rama por versión, que pasa con los dos firmwares. ⑥ La matriz marca <code>B-22.1</code> como probado con el gestor nuevo. ⑦ El área de red actualiza solo la <code>OLT-NORTE-3</code>, el gestor lee la versión y la acepta. ⑧ El resto de la marca B, en ventanas siguientes. A la derecha, las cuatro fases: descubrir, corregir, aprobar y desplegar.</figcaption></figure><div class="prose"><p>El orden importa más que la velocidad. Si el área de red actualiza primero, el gestor deja la OLT en solo lectura y las altas de esa central se frenan hasta que el driver esté listo: molesto, pero sin daño. Sin la matriz, el gestor seguiría mandando comandos y leyendo mal las respuestas, y ese es el escenario del caso real que sigue.</p></div><div class="caso"><b>Un caso real</b><p>Un operador FTTH de la región actualizó el firmware de varias OLT un sábado de madrugada, en una ventana de mantenimiento que el equipo del gestor no conocía. El lunes, las instalaciones empezaron a fallar en silencio: el comando de autodescubrimiento devolvía un error en texto que el driver interpretaba como «no hay ONT nuevas». Las cuadrillas dejaban equipos conectados sin autorizar y atención recibía reclamos de clientes recién instalados. Nadie había roto nada a propósito. Desde entonces, el gestor lee la versión de firmware en cada conexión y deja en solo lectura cualquier OLT con una versión que no esté en su matriz, y la ventana de mantenimiento de una OLT exige que la celda correspondiente diga «probado».</p></div></section>
+<section><h2>Actualizar el propio gestor sin perder trabajos en la cola</h2><div class="prose"><p>El miércoles toca el otro lado: actualizar el gestor de la versión 1.4 a la 1.5, la que trae el driver nuevo, un día antes de que la red toque la primera OLT. Si se apaga todo, se instala y se enciende, algunos trabajos quedan a la mitad y el técnico que estaba autorizando una ONT a esa hora se queda mirando el celular. Hay una forma mejor, y se apoya en tres ideas que el curso ya construyó.</p><p><b>Primera: la cola es durable.</b> Los trabajos están en la base, no en la memoria de un proceso. Apagar un trabajador no borra nada de lo que espera.</p><p><b>Segunda: cada trabajo tomado tiene un arriendo.</b> Cuando un trabajador toma un trabajo, lo marca como suyo por un tiempo, por ejemplo cinco minutos, y lo va renovando mientras trabaja. A ese permiso con vencimiento se le dice <b>arriendo</b> (<i>lease</i>). Si el trabajador muere a la mitad, el arriendo vence y otro trabajador retoma el trabajo. Y como las tareas son <b>idempotentes</b> (<i>idempotent</i>: repetirlas deja el mismo resultado que hacerlas una vez; <a href="10-tareas-idempotentes.html">capítulo 10</a>), retomarlo no duplica nada: «que la ONT quede así» se puede pedir dos veces.</p><p><b>Tercera: el apagado es ordenado.</b> Cuando el sistema le pide a un trabajador que se detenga, este no se muere en seco: deja de tomar trabajos nuevos, termina el que tiene en la mano, lo marca como hecho y recién entonces se apaga. A eso se le llama <b>apagado ordenado</b> (<i>graceful shutdown</i>).</p><p>Con esas tres piezas, la actualización es un relevo: se encienden los trabajadores 1.5, empiezan a tomar trabajos, se les pide a los 1.4 que terminen lo suyo y se apaguen. En ningún momento la cola queda sin quien la atienda.</p></div><figure class="fig fig-flujo" id="16-diagrama-5"><div class="lienzo"><svg viewBox="0 0 840 570" style="min-width:700px" role="img" aria-label="Flujo para actualizar el gestor sin soltar la cola: el despliegue migra el esquema sin quitar nada y enciende el trabajador 1.5, que empieza a tomar trabajos nuevos de la cola; luego le pide al trabajador 1.4 que termine y se apague; el 1.4 termina el alta que tenía en la OLT, la marca como hecha, suelta su arriendo y se apaga. Si el 1.4 muere a la mitad, su arriendo vence, el 1.5 retoma el trabajo y repite la tarea idempotente en la OLT, que queda igual. Fases: convivir, drenar y retomar">
+  <defs>
+    <marker id="o16d5-fa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="o16d5-fr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker>
+    <marker id="o16d5-fw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--warm)"/></marker>
+  </defs>
+  <rect x="10" y="14" width="120" height="56" rx="10" class="caja"/><text x="70" y="38" text-anchor="middle" class="t t-b">Despliegue</text><text x="70" y="56" text-anchor="middle" class="t t-s t-m">entrega continua</text>
+  <rect x="155" y="14" width="120" height="56" rx="10" class="caja"/><text x="215" y="38" text-anchor="middle" class="t t-b">Trabajador 1.4</text><text x="215" y="56" text-anchor="middle" class="t t-s t-m">el que sale</text>
+  <rect x="300" y="14" width="120" height="56" rx="10" class="c-tra"/><text x="360" y="38" text-anchor="middle" class="t t-b">Cola</text><text x="360" y="56" text-anchor="middle" class="t t-s">en la base</text>
+  <rect x="445" y="14" width="120" height="56" rx="10" class="c-red"/><text x="505" y="38" text-anchor="middle" class="t t-b">Trabajador 1.5</text><text x="505" y="56" text-anchor="middle" class="t t-s">el que entra</text>
+  <rect x="590" y="14" width="120" height="56" rx="10" class="caja"/><text x="650" y="38" text-anchor="middle" class="t t-b">OLT</text><text x="650" y="56" text-anchor="middle" class="t t-s t-m">la de cada trabajo</text>
+  <line x1="70" y1="70" x2="70" y2="550" class="vida"/>
+  <line x1="215" y1="70" x2="215" y2="372" class="vida"/>
+  <line x1="360" y1="70" x2="360" y2="550" class="vida"/>
+  <line x1="505" y1="70" x2="505" y2="550" class="vida"/>
+  <line x1="650" y1="70" x2="650" y2="550" class="vida"/>
+
+  <text x="78" y="112" class="t t-s">① migra el esquema sin quitar nada y enciende el 1.5</text>
+  <line x1="70" y1="120" x2="503" y2="120" class="ln s-red" style="stroke-width:2" marker-end="url(#o16d5-fr)"/>
+  <text x="368" y="162" class="t t-s">② toma trabajos</text>
+  <line x1="360" y1="170" x2="503" y2="170" class="ln s-red" style="stroke-width:2" marker-end="url(#o16d5-fr)"/>
+  <text x="78" y="222" class="t t-s">③ «termina y apágate»</text>
+  <line x1="70" y1="230" x2="213" y2="230" class="ln s-apl" style="stroke-width:2" marker-end="url(#o16d5-fa)"/>
+  <text x="223" y="272" class="t t-s">④ termina el alta que tenía en la mano</text>
+  <line x1="215" y1="280" x2="648" y2="280" class="ln s-apl" style="stroke-width:2" marker-end="url(#o16d5-fa)"/>
+  <text x="223" y="308" class="t t-s">⑤ «hecho»,</text>
+  <text x="223" y="322" class="t t-s">suelta el arriendo</text>
+  <line x1="215" y1="330" x2="358" y2="330" class="ln s-apl" style="stroke-width:2" marker-end="url(#o16d5-fa)"/>
+  <path d="M207 364l16 16M223 364l-16 16" class="ln s-apl" style="stroke-width:2.4"/>
+  <text x="233" y="377" class="t t-s">⑥ se apaga</text>
+
+  <line x1="10" y1="408" x2="720" y2="408" class="ln ln-d"/>
+  <text x="10" y="428" class="t t-xs t-b t-m">SI EL 1.4 MUERE A LA MITAD</text>
+  <text x="368" y="446" class="t t-s k-warm t-b">⑦ vence el arriendo:</text>
+  <text x="368" y="462" class="t t-s k-warm t-b">lo retoma el 1.5</text>
+  <line x1="360" y1="472" x2="503" y2="472" class="ln s-warm ln-d" style="stroke-width:2" marker-end="url(#o16d5-fw)"/>
+  <text x="513" y="504" class="t t-s">⑧ repite la tarea</text>
+  <line x1="505" y1="514" x2="648" y2="514" class="ln s-red" style="stroke-width:2" marker-end="url(#o16d5-fr)"/>
+  <text x="513" y="534" class="t t-s t-m">idempotente: la ONT</text>
+  <text x="513" y="548" class="t t-s t-m">queda igual</text>
+
+  <g class="t t-xs t-b">
+    <path d="M745 100v80" class="ln s-red" style="stroke-width:3"/><text x="755" y="144" class="k-red">CONVIVIR</text>
+    <path d="M745 208v176" class="ln s-apl" style="stroke-width:3"/><text x="755" y="300" class="k-apl">DRENAR</text>
+    <path d="M745 436v110" class="ln s-warm" style="stroke-width:3"/><text x="755" y="496" class="k-warm">RETOMAR</text>
+  </g>
+</svg></div><figcaption><b>Actualizar el gestor sin soltar la cola.</b> Cinco participantes: el despliegue, el trabajador 1.4, la cola en la base, el trabajador 1.5 y la OLT; el tiempo corre hacia abajo. ① El despliegue aplica el cambio de esquema compatible y enciende el trabajador 1.5. ② El 1.5 empieza a tomar trabajos nuevos. ③ El despliegue le pide al 1.4 que se detenga. ④ El 1.4 termina el alta que tenía en la OLT. ⑤ La marca como hecha y suelta su arriendo. ⑥ Se apaga. Debajo, el camino de la falla: si el 1.4 muere sin terminar, su arriendo vence, ⑦ el 1.5 lo retoma y ⑧ repite la tarea, que por ser idempotente deja la ONT igual. A la derecha, las fases: convivir, drenar y retomar.</figcaption></figure><div class="prose"><p>Hay dos trampas más. <b>El esquema de la base</b>: si la versión 1.5 renombra una columna, la 1.4, que sigue trabajando unos minutos, se rompe. La salida es cambiar en dos pasos: primero se agrega lo nuevo sin quitar lo viejo, y solo en una versión siguiente, cuando nadie usa lo viejo, se quita. <b>El formato de los trabajos</b>: un trabajo encolado por la 1.4 puede llegar a un trabajador 1.5. Por eso cada trabajo lleva un número de versión de formato, y la 1.5 sabe leer los dos.</p></div></section>
+<section><h2>Empaquetar, desplegar y vigilar al propio gestor</h2><div class="prose"><p>Para que el relevo del miércoles sea un comando y no una tarde, el gestor se <b>empaqueta</b> en <b>contenedores</b> (<i>containers</i>): cada pieza viaja con su versión de Python y sus bibliotecas, y corre igual en la computadora de Tomás, en el servidor de pruebas y en producción. <b>Docker Compose</b> describe en un solo archivo, <code>docker-compose.yml</code>, qué contenedores forman el sistema y cómo se conectan. La <b>entrega continua</b> (<i>continuous delivery</i>) lleva cada cambio, de forma automática, por la pirámide de pruebas y hasta un paquete listo para desplegar. Las dos cosas a fondo están en <a href="https://aaramirez.github.io/devops/temario.html" target="_blank" rel="noopener">«DevOps»</a>; aquí importa qué significan para un gestor de OLT:</p><ul><li>La batería de contrato corre en cada cambio, contra todas las filas de la matriz que tienen simulador.</li><li>La matriz es parte del paquete: una versión del gestor sabe qué firmwares soporta.</li><li>El despliegue a producción hace el relevo de la sección anterior, nunca un apagado general.</li></ul><h3>Vigilar al que vigila</h3><p>El gestor también es un sistema que puede enfermarse, y el NOC tiene que enterarse antes que las cuadrillas. Sus señales vitales son pocas y muy concretas:</p><div class="tbl"><table><thead><tr><th>Señal</th><th>Qué dice</th><th>Cuándo preocupa</th></tr></thead><tbody><tr><td>Profundidad de cada cola</td><td>cuántos trabajos esperan</td><td>la interactiva crece y no baja</td></tr><tr><td>Edad del trabajo más viejo</td><td>cuánto lleva esperando el primero</td><td>un alta espera más de cinco minutos</td></tr><tr><td>Trabajos muertos por hora</td><td>cuántos agotaron sus reintentos</td><td>más de lo normal, sobre todo en una sola OLT o marca</td></tr><tr><td>Errores por driver y firmware</td><td>dónde falla</td><td>aparece una OLT con versión nueva</td></tr><tr><td>Edad del dato del colector</td><td>qué tan viejo es el tablero</td><td>potencias de más de media hora</td></tr><tr><td>OLT en solo lectura</td><td>cuántas quedaron fuera de la matriz</td><td>cualquiera que no se esperaba</td></tr><tr><td>Tamaño del reporte de deriva</td><td>cuánto se aparta la red del inventario</td><td>sube de una noche a otra</td></tr></tbody></table></div><p>El gestor publica estas cifras en una dirección de su API, por ejemplo <code>/metrics</code>, en un formato que entienden herramientas como <b>Prometheus</b>, un sistema libre de métricas que aparece aquí como ejemplo público del mercado. El NMS del operador las recoge como las de cualquier otro equipo, con sus umbrales y sus guardias (en <a href="https://aaramirez.github.io/nms/temario.html" target="_blank" rel="noopener">«NMS»</a>). Y cada línea del registro del gestor lleva el número de orden, la OLT y la posición, para que una pregunta como «¿qué pasó con la <code>OS-80455</code>?» se conteste con una búsqueda y no con una tarde de arqueología.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Levanta el gestor completo con Docker Compose y corre todas sus pruebas</h3></div><p>Vas a descargar el código de ejemplo del curso, levantar con Docker Compose el gestor, su base de datos y tres OLT simuladas, y correr la batería completa de pruebas dentro del contenedor del gestor. Necesitas <b>Docker</b> con Docker Compose (en Windows y macOS, Docker Desktop; en Linux, Docker Engine con el complemento <code>compose</code>). Todo corre en tu computadora y no se conecta a ninguna OLT de verdad. El <code>docker-compose.yml</code> tiene cinco servicios: <code>olt-norte-1</code> (marca A con <code>A-5.2</code>), <code>olt-norte-1-a53</code> (la misma OLT con el firmware <code>A-5.3</code>), <code>olt-norte-3</code> (marca B), <code>gestor</code> (la API, en http://127.0.0.1:8000) y <code>trabajador</code>. La base de datos es SQLite, en el volumen <code>datos</code> que comparten <code>gestor</code> y <code>trabajador</code>: no hace falta un servidor aparte. Las pruebas encuentran las OLT por las variables <code>OLT_A52</code>, <code>OLT_A53</code> y <code>OLT_B</code>.</p><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>Invoke-WebRequest https://aaramirez.github.io/gestores-de-olt/gestor-olt-ejemplo.zip -OutFile gestor-olt-ejemplo.zip</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>Expand-Archive gestor-olt-ejemplo.zip -DestinationPath .</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cd gestor-olt-ejemplo</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose up -d --build</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose ps</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose run --rm gestor python -m pytest tests -q</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose run --rm gestor python -m pytest tests -q --driver-b soluciones.cap06.marca_b</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose run --rm gestor python -m pytest tests -q --driver-b soluciones.cap06.marca_b --driver-a soluciones.cap16.driver_a_viejo</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose logs trabajador</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose down</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>curl -LO https://aaramirez.github.io/gestores-de-olt/gestor-olt-ejemplo.zip</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>unzip gestor-olt-ejemplo.zip</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cd gestor-olt-ejemplo</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose up -d --build</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose ps</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose run --rm gestor python -m pytest tests -q</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose run --rm gestor python -m pytest tests -q --driver-b soluciones.cap06.marca_b</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose run --rm gestor python -m pytest tests -q --driver-b soluciones.cap06.marca_b --driver-a soluciones.cap16.driver_a_viejo</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose logs trabajador</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>docker compose down</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>Con <code>docker compose ps</code>, anota los contenedores que quedaron corriendo: las tres OLT simuladas, el gestor y el trabajador. Abre <code>docker-compose.yml</code> con un editor de texto y busca el firmware de cada OLT y el volumen <code>datos</code>.</span></li><li><span>Corre la batería: son las 10 pruebas unitarias (<code>tests/test_unidades.py</code>, sobre salidas grabadas) y las 48 de contrato (16 por cada caso: <code>A-5.2</code>, <code>A-5.3</code> y <code>B-21.4</code>). Con el <i>driver</i> B del esqueleto fallan las 11 que él todavía no sabe hacer.</span></li><li><span>Córrela con la solución del <i>driver</i> B (<code>--driver-b</code>): pasan las 58.</span></li><li><span>Córrela con un <i>driver</i> A viejo, que no conoce el firmware <code>A-5.3</code> (<code>--driver-a soluciones.cap16.driver_a_viejo</code>).</span></li><li><span>Termina con <code>docker compose down</code>, que apaga y borra los contenedores (el código queda en tu carpeta; agrega <code>-v</code> para borrar también la base).</span></li></ol><p>Sin Docker, lo mismo con procesos: <code>python soluciones/cap16/bateria_sin_docker.py</code>, con el entorno del proyecto activado, levanta las tres OLT y corre las tres baterías.</p><p><b>Qué observar:</b> las pruebas unitarias no cambian con el firmware, porque trabajan sobre salidas guardadas; las de contrato sí, porque le hablan a la OLT simulada. Con el <i>driver</i> A viejo fallan, solo contra <code>A-5.3</code>, las pruebas que leen <code>display ont info</code>: <code>test_listar_ont</code>, <code>test_listar_ont_trae_todo_el_puerto</code>, <code>test_autorizar</code>, <code>test_aplicar_plan</code> y <code>test_cambiar_descripcion</code>. <code>test_borrar</code> pasa por error: la ONT «no aparece» después de borrarla porque el <i>driver</i> no reconoce ninguna fila. Esa lista es exactamente la fila de la matriz de compatibilidad que el gestor necesita antes de tocar una OLT con ese firmware.</p></div><div class="ml"><b>En la práctica</b><p>Para el área de red, el gestor cambia la forma de pedir una ventana de mantenimiento: antes de actualizar el firmware de una OLT se mira la matriz, y si la celda no dice «probado», se coordina primero con el equipo del gestor. Para el NOC, el gestor es un equipo más en el tablero, con sus señales vitales y su guardia. Y para atención y las cuadrillas, una caída del gestor tiene un guion claro: los clientes en servicio no se ven afectados, las instalaciones del momento quedan en cola y se completan solas al volver.</p></div><div class="prose"><p>El miércoles, la versión 1.5 entró con el relevo y nadie lo notó; el jueves, la <code>OLT-NORTE-3</code> pasó a <code>B-22.1</code> y el gestor la aceptó porque su celda decía «probado». Y la pizarra de Valentina tiene ahora, al lado de «quinientas OLT», una lista corta: PostgreSQL, colas separadas, colectores repartidos y las potencias en su propia base.</p><p>Con esto termina el recorrido del curso: de la primera conexión por <b>SSH</b> (<i>Secure Shell</i>, intérprete seguro, la consola cifrada) a una OLT simulada hasta un gestor que habla con varias marcas por varias puertas, guarda lo que quiere y lo que ve, autoriza solo lo que coincide con una orden, repite sin dañar, reconcilia, se integra con el <b>ACS</b> (<i>Auto Configuration Server</i>, servidor de autoconfiguración) y el BNG, colecta sin saturar, se protege y ahora crece y se actualiza sin que los clientes se enteren. La idea que lo cierra: <b>el gestor se diseña para crecer por piezas, caerse sin afectar a los clientes y no tocar una OLT con un driver que no pasó sus pruebas.</b></p></div><div class="quiz"><h3>Pruébate</h3><details><summary>¿Por qué agregar trabajadores no hace más rápida la configuración de una sola OLT?</summary><p>Porque cada OLT tiene una sola fila (un candado) para que dos trabajos no la configuren a la vez; los trabajadores extra solo sirven para atender más OLT al mismo tiempo.</p></details><details><summary>¿Para qué se separan las colas por tipo de trabajo?</summary><p>Para que un trabajo interactivo, como el alta con el técnico en la casa, no espere detrás de miles de cambios masivos o de lecturas de reconciliación.</p></details><details><summary>Si el gestor se cae una hora, ¿qué les pasa a los clientes que ya navegan?</summary><p>Nada: la configuración vive en la OLT y la sesión la maneja el BNG con RADIUS. Se pierde la capacidad de cambiar (altas, cambios de plan, bajas) y de ver (descubrimiento, tablero, reconciliación).</p></details><details><summary>¿Qué hace el gestor cuando se conecta a una OLT cuyo firmware no figura como probado en su matriz?</summary><p>La deja en solo lectura: la sigue mirando, pero no le manda cambios, y avisa al NOC.</p></details><details><summary>¿Qué tres piezas permiten actualizar el gestor sin perder trabajos?</summary><p>Una cola durable en la base, arriendos con vencimiento para que otro trabajador retome lo que quedó a medias, y un apagado ordenado que termina el trabajo en curso; las tareas idempotentes hacen que retomar no duplique nada.</p></details><details><summary>¿Por qué el driver nuevo de la marca B tiene que pasar las pruebas con <code>B-21.4</code> y con <code>B-22.1</code>?</summary><p>Porque durante meses las dos versiones conviven en la red: el driver tiene que hablar bien con las OLT viejas y con las actualizadas.</p></details></div><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué diferencia hay entre las señales SIGTERM y SIGKILL, y cuánto espera Docker entre una y otra al detener un contenedor?<small>Pista: busca «docker stop grace period SIGTERM SIGKILL».</small></li><li>¿Qué dice el teorema CAP sobre lo que puede garantizar una base de datos repartida cuando se corta la red entre sus copias?<small>Pista: busca «teorema CAP consistencia disponibilidad particiones».</small></li><li>¿Qué es un algoritmo de consenso como Raft y por qué lo usan sistemas como etcd para elegir quién manda?<small>Pista: busca «Raft consensus leader election».</small></li><li>¿Qué indican los números de una versión como 1.5.2 según el versionado semántico?<small>Pista: busca «semver.org».</small></li><li>¿Qué son las métricas de tipo contador, medidor e histograma en Prometheus y cuándo conviene cada una?<small>Pista: busca «Prometheus metric types».</small></li></ol></div><div class="vids"><span>Para saber más</span><a class="vid" href="https://martinfowler.com/articles/practical-test-pyramid.html" target="_blank" rel="noopener">The Practical Test Pyramid, de Ham Vocke en el sitio de Martin Fowler (inglés) <small>lectura</small></a><a class="vid" href="https://docs.docker.com/compose/" target="_blank" rel="noopener">Documentación de Docker Compose (inglés) <small>referencia</small></a><a class="vid" href="https://www.postgresql.org/docs/current/sql-select.html" target="_blank" rel="noopener">SELECT … FOR UPDATE SKIP LOCKED en la documentación de PostgreSQL (inglés) <small>referencia</small></a><a class="vid" href="https://www.sqlite.org/wal.html" target="_blank" rel="noopener">Write-Ahead Logging: cómo SQLite deja leer mientras escribe (inglés) <small>referencia</small></a><a class="vid" href="https://12factor.net/es/" target="_blank" rel="noopener">La aplicación de doce factores (español) <small>lectura</small></a><a class="vid" href="https://aaramirez.github.io/telco/30-automatizacion-de-red.html" target="_blank" rel="noopener">Automatización de red, capítulo 30 de Cómo funciona un telco <small>lectura</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const NS=[20,48,100,200,300,400,500];
+  const f=(x,d)=>x.toLocaleString('es',{maximumFractionDigits:d||0});
+  const dur=s=>s<90?f(s)+' s':s<5400?f(s/60)+' min':f(s/3600,1)+' h';
+  const piezas=[['trab','Trabajadores'],['cola','Cola'],['col','Colector'],['db','Base de datos']];
+  function calc(){
+    const N=NS[+$('#o16a-n').value], W=+$('#o16a-w').value, K=+$('#o16a-k').value;
+    const pg=$('#o16a-db').value==='pg', aparte=$('#o16a-ser').value==='aparte';
+    const mas=$('#o16a-mas').checked, sep=$('#o16a-sep').checked;
+    $('#o16a-nv').textContent=N;$('#o16a-wv').textContent=W;$('#o16a-kv').textContent=K;
+    // trabajadores: utiles hasta N (una fila por OLT)
+    const Wu=Math.min(W,N), cap=Wu*180, dem=N*5;
+    const uT=dem/cap;
+    // cola: sondeo de cada trabajador + 4 operaciones por trabajo
+    const opsCola=W*1+(dem*4)/3600+(mas?20000*4/(8*3600):0);
+    const uC=opsCola/(pg?2000:30);
+    // colector
+    const ciclo=Math.ceil(N/(10*K))*60, uL=ciclo/900;
+    // base
+    const filas=(aparte?0:N*2000/900)+dem*6/3600;
+    const uD=filas/(pg?5000:500);
+    const u={trab:uT,cola:uC,col:uL,db:uD};
+    let h='';
+    piezas.forEach(([k,n])=>{const v=u[k],w=Math.min(v,3)/3*100;
+      h+='<div class="o16a-fila"><span>'+n+'</span><span class="o16a-pista"><i class="'+(v>1?'o16a-rojo':v>0.7?'o16a-medio':'')+'" style="width:'+w+'%"></i><b></b></span><span class="o16a-pct">'+(v>3?'>300':f(v*100))+' %</span></div>';});
+    $('#o16a-barras').innerHTML=h;
+    // espera de un alta
+    let esp;
+    if(uT>=1)esp=Infinity;else esp=20/(1-uT);
+    let atras=0;
+    if(mas&&!sep){atras=20000/(cap)*3600;}
+    const espTot=esp+atras;
+    const peor=piezas.map(p=>[p[1],u[p[0]],p[0]]).sort((a,b)=>b[1]-a[1]);
+    const sat=peor.filter(p=>p[1]>1);
+    const consejo={trab:'agrega trabajadores (sirven hasta uno por OLT)',cola:'pasa la cola a PostgreSQL: con SQLite, cada trabajador que pregunta por trabajo compite por el único escritor',col:'agrega colectores para leer más OLT a la vez sin pasar de pocas sesiones por OLT',db:'saca las potencias a una base de series aparte o pasa a PostgreSQL'};
+    let o='<span class="'+(sat.length?'warn':'big')+'">'+(sat.length?'Cuello de botella: '+sat.map(p=>p[0].toLowerCase()).join(', ')+'.':'Con '+N+' OLT todo aguanta; la pieza más cargada es '+peor[0][0].toLowerCase()+' ('+f(peor[0][1]*100)+' %).')+'</span>';
+    if(sat.length)o+='<span>Qué hacer: '+consejo[sat[0][2]]+'.</span>';
+    if(W>N)o+='<span>Tienes '+W+' trabajadores para '+N+' OLT: '+(W-N)+' esperan sin hacer nada, porque cada OLT tiene una sola fila.</span>';
+    o+='<span>Demanda en la hora pico: '+f(dem)+' trabajos por hora; el colector tarda '+dur(ciclo)+' en recorrer todas las OLT (el tablero quiere 15 min).</span>';
+    o+='<span>Un alta que llega ahora espera: '+(isFinite(espTot)?'unos '+dur(espTot):'cada vez más, porque llegan más trabajos de los que salen')+(mas?(sep?' (la campaña va por su propia cola y no la atrasa).':' (va detrás de la campaña masiva en la misma cola).'):'.')+'</span>';
+    $('#o16a-out').innerHTML=o;
+  }
+  ['#o16a-n','#o16a-w','#o16a-k','#o16a-db','#o16a-ser','#o16a-mas','#o16a-sep'].forEach(s=>{$(s).addEventListener('input',calc);$(s).addEventListener('change',calc);});
+  calc();
+})();
+</script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  let fase=0;
+  const HECHOS=18, CURSO=[18,19,20,21], ELENA=19, AMEDIAS=[20,21];
+  function calc(){
+    const durable=$('#o16c-cola').value==='durable', idem=$('#o16c-idem').value==='si', T=+$('#o16c-t').value;
+    $('#o16c-tv').textContent=T<60?T+' min':(T/60).toLocaleString('es',{maximumFractionDigits:1})+' h';
+    ['#o16c-b0','#o16c-b1','#o16c-b2'].forEach((b,i)=>$(b).setAttribute('aria-pressed',i===fase?'true':'false'));
+    const st=[];
+    for(let i=0;i<50;i++){
+      let c;
+      if(i<HECHOS)c='hecho';
+      else if(CURSO.includes(i))c=fase===0?'curso':fase===1?(durable?'curso':'perdido'):'';
+      else c=fase<1?'pend':fase===1?(durable?'pend':'perdido'):'';
+      if(fase===2&&i>=HECHOS){
+        if(!durable)c='perdido';
+        else if(CURSO.includes(i)&&AMEDIAS.includes(i)&&!idem)c='muerto';
+        else c='hecho';
+      }
+      st.push(c);
+    }
+    $('#o16c-g').innerHTML=st.map((c,i)=>'<span class="o16c-'+c+(i===ELENA?' o16c-elena':'')+'">'+(i===ELENA?'E':'')+'</span>').join('');
+    $('#o16c-srv').textContent='205 ONT de Las Acacias navegando'+(fase===1?' (el gestor está apagado y no lo notan)':'');
+    const cnt=k=>st.filter(x=>x===k).length;
+    let o='';
+    if(fase===0){o='<span class="big">50 trabajos: '+HECHOS+' hechos, 4 en curso y 28 esperando.</span><span>Aprieta «Se cae».</span>';}
+    else if(fase===1){
+      o='<span class="ok">Las ONT en servicio siguen navegando: su configuración vive en la OLT y la sesión en el BNG.</span>';
+      o+='<span>Durante '+$('#o16c-tv').textContent+' no entra ninguna alta ni cambio: unas '+Math.max(1,Math.round(T*150/600))+' instalaciones de la red quedan esperando (150 por día, casi todas en unas 10 horas de trabajo).</span>';
+      o+=durable?'<span>La cola está en la base: los 32 trabajos pendientes y en curso siguen escritos, esperando a que alguien los tome.</span>':'<span class="warn">La cola vivía en la memoria del proceso: los 32 trabajos pendientes y en curso desaparecieron con él.</span>';
+      o+='<span>En 2 ONT el trabajador alcanzó a crearla y no a darle su puerto de servicio: en la OLT quedaron a medias.</span>';
+    } else {
+      const drenar=Math.ceil(32/4)*20/60;
+      if(!durable){
+        o='<span class="warn">Volvió sin memoria: 32 trabajos perdidos, incluido el cambio de plan de Elena.</span><span>El OSS tiene que mandarlos otra vez (con su clave de idempotencia, como en el capítulo 12). Las 2 ONT a medias quedan como deriva hasta la reconciliación de la noche.</span>';
+      } else if(idem){
+        o='<span class="ok">Los 32 trabajos terminaron. Ninguno perdido, ninguno duplicado.</span><span>Los 4 que estaban en curso esperaron que venciera su arriendo (5 min) y otro trabajador los retomó; como cada tarea dice «que la ONT quede así», las 2 que estaban a medias se completaron sin error.</span><span>Atraso total: los '+$('#o16c-tv').textContent+' apagado + 5 min de arriendo + unos '+drenar.toLocaleString('es',{maximumFractionDigits:1})+' min para drenar la cola.</span>';
+      } else {
+        o='<span class="warn">30 trabajos terminaron y 2 murieron después de 3 reintentos.</span><span>Los 2 que estaban a medias volvieron a mandar «ont add» y la OLT contestó que la ONT ya existía; sin idempotencia, el trabajador no sabe que solo faltaba el puerto de servicio. Son dos clientes nuevos que se quedan sin servicio hasta que una persona lo revise; el cambio de plan de Elena sí terminó, porque volver a aplicar un plan no choca con nada.</span>';
+      }
+      o+='<span>En ningún momento se cortó el servicio de los clientes que ya navegaban.</span>';
+    }
+    $('#o16c-out').innerHTML=o;
+  }
+  [0,1,2].forEach(i=>$('#o16c-b'+i).addEventListener('click',()=>{fase=i;calc();}));
+  ['#o16c-cola','#o16c-idem','#o16c-t'].forEach(s=>{$(s).addEventListener('input',calc);$(s).addEventListener('change',calc);});
+  calc();
+})();
+</script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const P=[
+    ['test_listar_ont','show pon onu all 1/1/3'],
+    ['test_autorizar','onu set 1/1/3:6 serial EJMP0003B001 service-profile hogar-500'],
+    ['test_autorizar_dos_veces','la segunda vez no duplica la ONT'],
+    ['test_aplicar_plan','cambia hogar-200 por hogar-500 en 1/1/3:1'],
+    ['test_leer_potencias','show pon power onu 1/1/3:5'],
+    ['test_autofind','ONT sin configurar en la OLT'],
+    ['test_borrar','no onu 1/1/3:6'],
+    ['test_leer_configuracion','show running-config']
+  ];
+  // fallas por (firmware, version): nombre -> detalle
+  const FALLAS={
+    'B-21.4|1.4':{},
+    'B-22.1|1.4':{
+      test_leer_potencias:'La OLT respondió «Rx: -2140 (0.01dBm)»; el driver leyó −2140 dBm, fuera del rango −8 a −27 dBm.',
+      test_autofind:'«show pon onu uncfg» → «%Error 10001: unknown command». El comando ahora es «show pon onu unconfigured».',
+      test_borrar:'La OLT preguntó «Confirm? [y/n]» y el driver se quedó esperando el prompt OLT-NORTE-3$ hasta el tiempo de espera (30 s).'},
+    'B-21.4|1.5b':{
+      test_autofind:'«show pon onu unconfigured» → «%Error 10001: unknown command»: en B-21.4 el comando se llama «show pon onu uncfg».',
+      test_borrar:'El driver mandó «y» para confirmar, pero B-21.4 no pregunta: «y» llegó como comando y la OLT respondió «%Error 10001: unknown command: y».',
+      test_leer_potencias:'La OLT respondió «Rx: -21.40 dBm»; el driver dividió por 100 y leyó −0,21 dBm.'},
+    'B-22.1|1.5b':{},
+    'B-21.4|1.5':{},
+    'B-22.1|1.5':{}
+  };
+  const FWS=['A-5.2','A-5.3','B-21.4','B-22.1'], VS=['1.4','1.5b','1.5'];
+  let timers=[];
+  const red=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function estado(fw,v){if(fw[0]==='A')return 'ok';return Object.keys(FALLAS[fw+'|'+v]).length?'mal':'ok';}
+  function matriz(fw,v){
+    let h='';
+    FWS.forEach(r=>{h+='<tr><td><code>'+r+'</code></td>';VS.forEach(c=>{const e=estado(r,c),sel=(r===fw&&c===v);
+      h+='<td class="o16b-c-'+e+(sel?' o16b-c-sel':'')+'">'+(e==='ok'?'probado':'no soportado')+'</td>';});h+='</tr>';});
+    $('#o16b-mat').innerHTML=h;
+  }
+  function correr(){
+    timers.forEach(clearTimeout);timers=[];
+    const fw=$('#o16b-fw').value, v=$('#o16b-dv').value, F=FALLAS[fw+'|'+v];
+    $('#o16b-lista').innerHTML=P.map(p=>'<li><span class="o16b-est o16b-esp">…</span><span><code>'+p[0]+'</code><span class="o16b-det">'+p[1]+'</span></span></li>').join('');
+    matriz(fw,v);
+    const lis=$('#o16b-lista').children;
+    P.forEach((p,i)=>{const t=setTimeout(()=>{const mal=F[p[0]];
+      lis[i].innerHTML='<span class="o16b-est '+(mal?'o16b-mal">FALLA':'o16b-ok">PASA')+'</span><span><code>'+p[0]+'</code><span class="o16b-det">'+(mal||p[1])+'</span></span>';
+      if(i===P.length-1)resumen(fw,v,F);},red?0:i*140);timers.push(t);});
+  }
+  function resumen(fw,v,F){
+    const n=Object.keys(F).length;
+    const otro=fw==='B-21.4'?'B-22.1':'B-21.4';
+    const nOtro=Object.keys(FALLAS[otro+'|'+v]).length;
+    const nom={'1.4':'el gestor 1.4','1.5b':'el borrador 1.5','1.5':'el gestor 1.5'}[v];
+    let o='<span class="'+(n?'warn':'ok')+'">'+(P.length-n)+' de '+P.length+' pruebas pasan con '+nom+' y '+fw+'.</span>';
+    if(n)o+='<span>La celda queda en «no soportado»: si la OLT tuviera '+fw+', el gestor la dejaría en solo lectura y avisaría al NOC.</span>';
+    if(v==='1.4'&&fw==='B-22.1')o+='<span>Es lo que pasaría el jueves si la red actualiza antes de que llegue el driver nuevo. Prueba la versión de Tomás.</span>';
+    if(v==='1.5b'){o+='<span>'+(nOtro||n?'El borrador arregla un firmware y rompe el otro: '+(fw==='B-22.1'?'prueba ahora con B-21.4.':'pensó solo en B-22.1.')+' Durante meses conviven las dos versiones en la red.':'')+'</span>';}
+    if(v==='1.5')o+='<span class="ok">Con la rama por versión pasan los dos firmwares: se puede desplegar el gestor 1.5 y, después, actualizar la OLT-NORTE-3.</span>';
+    if(v==='1.4'&&fw==='B-21.4')o+='<span>Así está hoy la red. Cambia el firmware a B-22.1 para ver qué rompe.</span>';
+    $('#o16b-out').innerHTML=o;
+  }
+  $('#o16b-run').addEventListener('click',correr);
+  $('#o16b-fw').addEventListener('change',correr);
+  $('#o16b-dv').addEventListener('change',correr);
+  correr();
+})();
+</script>
+</body>
+</html>

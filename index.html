@@ -38,7 +38,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 <section>
   <h2>Cómo usar este curso</h2>
   <div class="prose">
-    <p><b>Estado.</b> El curso está en preparación. La <a href="temario.html">tabla de contenido</a> ya tiene los 16 capítulos con sus secciones y sus laboratorios, y está en revisión.</p>
+    <p><b>Estado.</b> Curso completo: los 16 capítulos tienen sus laboratorios, diagramas y prácticas. Empieza por la <a href="temario.html">tabla de contenido</a> o por el primer capítulo.</p>
     <p><b>Para quién es.</b> Desarrolladores y equipos de sistemas o automatización de un operador de telecomunicaciones que quieren construir, integrar o evaluar un gestor de OLT. Conviene programar en Python (lo básico está en «Programación en Python») y saber qué es una API (a fondo en «Backend y APIs»). La OLT por dentro, sus perfiles, GEM, T-CONT, DBA y VLAN están en «OLT: la cabecera de la red de fibra»; aquí se dan en una línea y se va directo al software. Cada idea igual entra por una analogía y un diagrama antes que por el código.</p>
     <p><b>Cómo está hecho.</b> Fibra Ejemplo, el operador ficticio de los cursos de GPON, OLT, ONT y BNG, ya tiene encendido el barrio Las Acacias (512 casas) con OLT de dos marcas inventadas y decide construir su propio gestor en lugar de seguir configurando a mano. El curso acompaña al equipo de desarrollo desde la primera conexión por SSH hasta el gestor en producción. Los laboratorios corren en la página: una OLT simulada que responde comandos, un traductor de órdenes por marca, una cola de trabajos con fallas y reintentos, el descubrimiento de ONT, la reconciliación de la deriva y un tablero de potencias. Las prácticas usan Python y bibliotecas libres en tu propia computadora, contra OLT simuladas. SmartOLT, los sistemas de cada fabricante y VOLTHA aparecen solo como ejemplos públicos.</p>
   </div>
@@ -52,42 +52,42 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 
 <details class="stage" id="parte-1" open><summary><h2><span class="pn">Parte 1</span> El mapa</h2><span class="cuenta" data-etapa-cuenta="1"></span></summary>
   <div class="mods">
-    <div class="mod soon" data-id="que-es-un-gestor-de-olt"><span class="n">01</span><b>Qué hace un gestor de OLT y qué no</b><p>El programa que pone muchas OLT de varias marcas detrás de una sola pantalla y una sola API, y su frontera con el NMS, el OSS, el BSS, el orquestador y el ACS.</p></div>
-    <div class="mod soon" data-id="arquitectura"><span class="n">02</span><b>Las piezas de un gestor: del clic al comando en la OLT</b><p>Inventario, colector, cola de trabajos, traductores por marca, API, interfaz web y base de datos: qué hace cada pieza y cómo viaja una orden entre ellas.</p></div>
+    <a class="mod" data-id="que-es-un-gestor-de-olt" href="01-que-es-un-gestor-de-olt.html"><span class="n">01</span><b>Qué hace un gestor de OLT y qué no</b><p>El programa que pone muchas OLT de varias marcas detrás de una sola pantalla y una sola API, y su frontera con el NMS, el OSS, el BSS, el orquestador y el ACS.</p></a>
+    <a class="mod" data-id="arquitectura" href="02-arquitectura.html"><span class="n">02</span><b>Las piezas de un gestor: del clic al comando en la OLT</b><p>Inventario, colector, cola de trabajos, traductores por marca, API, interfaz web y base de datos: qué hace cada pieza y cómo viaja una orden entre ellas.</p></a>
   </div>
 </details>
 
 <details class="stage" id="parte-2" open><summary><h2><span class="pn">Parte 2</span> Hablar con la OLT</h2><span class="cuenta" data-etapa-cuenta="2"></span></summary>
   <div class="mods">
-    <div class="mod soon" data-id="consola-y-screen-scraping"><span class="n">03</span><b>La consola por SSH: comandos, pantallas y *screen scraping*</b><p>La puerta que todas las OLT tienen: escribir comandos como un técnico y leer la respuesta como texto, con todo lo que puede salir mal.</p></div>
-    <div class="mod soon" data-id="snmp"><span class="n">04</span><b>SNMP: leer estados y potencias, y escuchar *traps*</b><p>El protocolo con que casi todas las OLT cuentan lo que ven: árboles de números, índices que esconden el puerto y avisos que llegan sin pedirlos.</p></div>
-    <div class="mod soon" data-id="netconf-yang-y-apis"><span class="n">05</span><b>NETCONF, YANG, APIs REST y VOLTHA: las puertas modernas</b><p>Configurar con datos estructurados y transacciones en lugar de texto: los modelos YANG del Broadband Forum, las APIs de los fabricantes y la OLT abstraída por software.</p></div>
-    <div class="mod soon" data-id="el-driver-por-marca"><span class="n">06</span><b>El *driver* por marca: una interfaz, muchas traducciones</b><p>La pieza que convierte «autorizar esta ONT con este plan» en los comandos exactos de cada marca y firmware, y cómo se prueba sin una OLT real.</p></div>
+    <a class="mod" data-id="consola-y-screen-scraping" href="03-consola-y-screen-scraping.html"><span class="n">03</span><b>La consola por SSH: comandos, pantallas y *screen scraping*</b><p>La puerta que todas las OLT tienen: escribir comandos como un técnico y leer la respuesta como texto, con todo lo que puede salir mal.</p></a>
+    <a class="mod" data-id="snmp" href="04-snmp.html"><span class="n">04</span><b>SNMP: leer estados y potencias, y escuchar *traps*</b><p>El protocolo con que casi todas las OLT cuentan lo que ven: árboles de números, índices que esconden el puerto y avisos que llegan sin pedirlos.</p></a>
+    <a class="mod" data-id="netconf-yang-y-apis" href="05-netconf-yang-y-apis.html"><span class="n">05</span><b>NETCONF, YANG, APIs REST y VOLTHA: las puertas modernas</b><p>Configurar con datos estructurados y transacciones en lugar de texto: los modelos YANG del Broadband Forum, las APIs de los fabricantes y la OLT abstraída por software.</p></a>
+    <a class="mod" data-id="el-driver-por-marca" href="06-el-driver-por-marca.html"><span class="n">06</span><b>El *driver* por marca: una interfaz, muchas traducciones</b><p>La pieza que convierte «autorizar esta ONT con este plan» en los comandos exactos de cada marca y firmware, y cómo se prueba sin una OLT real.</p></a>
   </div>
 </details>
 
 <details class="stage" id="parte-3" open><summary><h2><span class="pn">Parte 3</span> El modelo y el trabajo</h2><span class="cuenta" data-etapa-cuenta="3"></span></summary>
   <div class="mods">
-    <div class="mod soon" data-id="modelo-de-datos"><span class="n">07</span><b>El modelo de datos: OLT, tarjeta, puerto, ONT y servicio</b><p>Las entidades del gestor y sus relaciones, y la diferencia entre lo que debería estar configurado y lo que la OLT dice que tiene.</p></div>
-    <div class="mod soon" data-id="descubrimiento-y-autorizacion"><span class="n">08</span><b>Autodescubrimiento y autorización de ONT</b><p>La ONT recién conectada aparece sin configurar en algún puerto; el gestor la encuentra, la empareja con su orden de instalación y la autoriza.</p></div>
-    <div class="mod soon" data-id="plantillas-de-planes"><span class="n">09</span><b>Plantillas de planes: de «500 Mbps» a los comandos de cada marca</b><p>El plan comercial escrito una sola vez, en el idioma del gestor, y traducido a los perfiles de cada marca y firmware.</p></div>
-    <div class="mod soon" data-id="tareas-idempotentes"><span class="n">10</span><b>Tareas idempotentes, transacciones y vuelta atrás</b><p>Cómo se ejecuta un cambio para que repetirlo no rompa nada, una falla a la mitad no deje basura y siempre se pueda volver al estado anterior.</p></div>
-    <div class="mod soon" data-id="reconciliacion-y-deriva"><span class="n">11</span><b>Reconciliación: cuando el inventario y la OLT no dicen lo mismo</b><p>Los cambios hechos a mano, las tareas fallidas y las OLT reemplazadas hacen que la realidad se aparte del inventario; el gestor la detecta y decide quién tiene razón.</p></div>
+    <a class="mod" data-id="modelo-de-datos" href="07-modelo-de-datos.html"><span class="n">07</span><b>El modelo de datos: OLT, tarjeta, puerto, ONT y servicio</b><p>Las entidades del gestor y sus relaciones, y la diferencia entre lo que debería estar configurado y lo que la OLT dice que tiene.</p></a>
+    <a class="mod" data-id="descubrimiento-y-autorizacion" href="08-descubrimiento-y-autorizacion.html"><span class="n">08</span><b>Autodescubrimiento y autorización de ONT</b><p>La ONT recién conectada aparece sin configurar en algún puerto; el gestor la encuentra, la empareja con su orden de instalación y la autoriza.</p></a>
+    <a class="mod" data-id="plantillas-de-planes" href="09-plantillas-de-planes.html"><span class="n">09</span><b>Plantillas de planes: de «500 Mbps» a los comandos de cada marca</b><p>El plan comercial escrito una sola vez, en el idioma del gestor, y traducido a los perfiles de cada marca y firmware.</p></a>
+    <a class="mod" data-id="tareas-idempotentes" href="10-tareas-idempotentes.html"><span class="n">10</span><b>Tareas idempotentes, transacciones y vuelta atrás</b><p>Cómo se ejecuta un cambio para que repetirlo no rompa nada, una falla a la mitad no deje basura y siempre se pueda volver al estado anterior.</p></a>
+    <a class="mod" data-id="reconciliacion-y-deriva" href="11-reconciliacion-y-deriva.html"><span class="n">11</span><b>Reconciliación: cuando el inventario y la OLT no dicen lo mismo</b><p>Los cambios hechos a mano, las tareas fallidas y las OLT reemplazadas hacen que la realidad se aparte del inventario; el gestor la detecta y decide quién tiene razón.</p></a>
   </div>
 </details>
 
 <details class="stage" id="parte-4" open><summary><h2><span class="pn">Parte 4</span> El gestor y los demás sistemas</h2><span class="cuenta" data-etapa-cuenta="4"></span></summary>
   <div class="mods">
-    <div class="mod soon" data-id="la-api-del-gestor"><span class="n">12</span><b>La API: altas, bajas, cambios de plan y mudanzas</b><p>La puerta por la que el BSS, el OSS o el orquestador le piden trabajo al gestor, y cómo se diseña para órdenes que tardan y que a veces fallan.</p></div>
-    <div class="mod soon" data-id="acs-radius-y-bng"><span class="n">13</span><b>Con el ACS y el BNG: el alta completa entre sistemas</b><p>La OLT deja la ONT en línea, el ACS configura el equipo de la casa y el BNG abre la sesión: qué dato comparte el gestor con cada uno y en qué orden.</p></div>
+    <a class="mod" data-id="la-api-del-gestor" href="12-la-api-del-gestor.html"><span class="n">12</span><b>La API: altas, bajas, cambios de plan y mudanzas</b><p>La puerta por la que el BSS, el OSS o el orquestador le piden trabajo al gestor, y cómo se diseña para órdenes que tardan y que a veces fallan.</p></a>
+    <a class="mod" data-id="acs-radius-y-bng" href="13-acs-radius-y-bng.html"><span class="n">13</span><b>Con el ACS y el BNG: el alta completa entre sistemas</b><p>La OLT deja la ONT en línea, el ACS configura el equipo de la casa y el BNG abre la sesión: qué dato comparte el gestor con cada uno y en qué orden.</p></a>
   </div>
 </details>
 
 <details class="stage" id="parte-5" open><summary><h2><span class="pn">Parte 5</span> A escala y en producción</h2><span class="cuenta" data-etapa-cuenta="5"></span></summary>
   <div class="mods">
-    <div class="mod soon" data-id="colectar-sin-saturar"><span class="n">14</span><b>Colectar potencias, estados y alarmas sin saturar las OLT</b><p>Cada cuánto preguntar, a cuántas OLT a la vez y qué hacer con los datos, para tener el tablero al día sin que la OLT se queje.</p></div>
-    <div class="mod soon" data-id="seguridad"><span class="n">15</span><b>Seguridad: credenciales, roles, auditoría y varios clientes</b><p>Quien entra al gestor puede cambiar todas las OLT: credenciales en una bóveda, permisos por rol, cada comando registrado y, si es un servicio para varios operadores, cada uno aislado del otro.</p></div>
-    <div class="mod soon" data-id="escala-y-operacion"><span class="n">16</span><b>Escala, alta disponibilidad, pruebas y el día a día del gestor</b><p>Pasar de veinte OLT a quinientas, que una caída del gestor no apague nada, probar contra OLT simuladas y convivir con firmwares y versiones que cambian.</p></div>
+    <a class="mod" data-id="colectar-sin-saturar" href="14-colectar-sin-saturar.html"><span class="n">14</span><b>Colectar potencias, estados y alarmas sin saturar las OLT</b><p>Cada cuánto preguntar, a cuántas OLT a la vez y qué hacer con los datos, para tener el tablero al día sin que la OLT se queje.</p></a>
+    <a class="mod" data-id="seguridad" href="15-seguridad.html"><span class="n">15</span><b>Seguridad: credenciales, roles, auditoría y varios clientes</b><p>Un gestor comprometido es una red de acceso comprometida: credenciales en una bóveda, permisos por rol, cada comando registrado y cada cliente aislado del otro.</p></a>
+    <a class="mod" data-id="escala-y-operacion" href="16-escala-y-operacion.html"><span class="n">16</span><b>Escala, alta disponibilidad, pruebas y el día a día del gestor</b><p>Pasar de veinte OLT a quinientas, que una caída del gestor no apague nada, probar contra OLT simuladas y convivir con firmwares y versiones que cambian.</p></a>
   </div>
 </details>
 

@@ -1,0 +1,8 @@
+Value NUMERO (\d+)
+Value PUERTO (\d+/\d+/\d+)
+Value SERIE (EJMP[0-9A-F]{8})
+Value HALLADA (\S+\s+\S+)
+
+# Marca A (todas las versiones): Number  F/S/P  SN  Found-time
+Start
+  ^\s+${NUMERO}\s+${PUERTO}\s+${SERIE}\s+${HALLADA}\s*$$ -> Record

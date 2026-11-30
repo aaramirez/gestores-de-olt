@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Reconciliación y deriva · Gestores de OLT: el software que administra la red de fibra · Gestores de OLT: el software que administra la red de fibra</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se diseña y se construye el software que administra muchas OLT de varias marcas: la arquitectura, las formas de hablar con cada equipo (consola, SNMP, NETCONF/YANG y APIs), los traductores por marca, el modelo de datos, el autodescubrimiento de ONT, las plantillas de planes, las tareas idempotentes, la reconciliación, la API hacia los demás sistemas, la seguridad, la escala y las pruebas, con Python.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="reconciliacion-y-deriva">
+<header class="topbar"><a class="brand" href="index.html"><b>Gestores</b> de OLT</a><span class="eyebrow">Curso visual e interactivo · Telco</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 11 DE 16</span><h1>Reconciliación: cuando el inventario y la OLT no dicen lo mismo</h1><p class="lede">Una madrugada, alguien autoriza una ONT a mano por la consola para sacar a un cliente del apuro. El gestor no se entera, y su inventario empieza a mentir. Este capítulo enseña a leer la OLT entera, compararla con lo que el gestor cree que hay y decidir, diferencia por diferencia, quién tiene razón.</p></header>
+<section><div class="prose"><p>Sábado, 2:50 de la madrugada. El gestor está detenido por una actualización que se alargó, y un cliente pyme de Las Acacias llama al NOC porque su ONT nueva no tiene servicio. Rodrigo, el ingeniero de guardia, hace lo que haría cualquiera con experiencia: entra por SSH a la <code>OLT-NORTE-1</code>, autoriza la ONT a mano en el número libre del puerto y el cliente vuelve a navegar a las 3:05. Deja una nota en el sistema de incidentes y se va a dormir.</p><p>El lunes, el gestor vuelve a la normalidad. Su inventario dice que ese número de ONT está libre, porque nadie se lo contó. A media mañana, una orden de alta de otra casa elige ese mismo número. Con una tarea idempotente del capítulo 10, el gestor no pisa nada: detecta que ahí hay otra serie y levanta un conflicto. Pero la pregunta de fondo sigue en pie, y es la de este capítulo: <b>¿cuántas otras cosas hay en la OLT que el gestor no sabe?</b></p></div></section>
+<section><h2>La bodega y la planilla</h2><div class="analogia"><b>Imagínalo así</b><p>Una ferretería lleva su inventario en una planilla: «tornillos de 6 mm, 40 cajas». La planilla dice lo que debería haber. Pero un vendedor sacó dos cajas para un cliente apurado y no lo anotó, un proveedor dejó una caja de más que nadie registró y otra se mojó y se tiró. Si nadie va al estante a contar, la planilla se aparta poco a poco de la realidad, y un día la ferretería vende algo que no tiene. Por eso, cada tanto, alguien cuenta el estante, compara con la planilla y, para cada diferencia, decide: ¿se corrige la planilla o se repone el estante?</p></div><div class="prose"><p>En el gestor, la planilla es el <b>inventario</b> del capítulo 7, con su columna de <b>estado deseado</b> (lo que debería estar configurado), y el estante es la configuración real de cada OLT. La distancia que se va abriendo entre los dos se llama <b>deriva</b> (<i>drift</i>), y el trabajo de medirla y cerrarla se llama <b>reconciliación</b> (<i>reconciliation</i>). En el esqueleto del curso vive en <code>gestor/reconciliacion.py</code>, y se corre con <code>python -m gestor reconciliar --olt OLT-NORTE-1</code>.</p></div></section>
+<section><h2>De dónde sale la deriva</h2><div class="prose"><p>La deriva no aparece por mala voluntad: aparece porque el gestor no es la única puerta a la OLT. Las fuentes más comunes, de la más frecuente a la menos:</p><ul><li><b>El cambio a mano.</b> Como el de Rodrigo: alguien entra por consola para resolver algo urgente, o porque el gestor todavía no sabe hacer esa operación. Es la fuente principal y no se puede prohibir del todo: en una emergencia, la consola es la última herramienta que funciona.</li><li><b>La tarea que murió.</b> Un trabajo que quedó en la cola de muertos del capítulo 10, con la ONT a medias. El inventario dice que la ONT tiene su servicio; la OLT tiene solo una parte.</li><li><b>El error de carga.</b> Un dato que entró mal al inventario desde el principio. En Las Acacias hay uno conocido: en la casa 231 se instaló la ONT <code>EJMP0002E531</code>, pero la orden se cargó con <code>EJMP0002E351</code>, dos cifras cambiadas de lugar. La ONT funciona; el inventario está mal.</li><li><b>La OLT restaurada.</b> Se cambia una tarjeta de control y se carga la configuración desde un respaldo de hace una semana. Todo lo que se hizo en esa semana desaparece de la OLT, aunque el inventario lo siga recordando.</li><li><b>El firmware nuevo.</b> Una actualización que cambia un valor por defecto o renombra algo. Nadie tocó nada, pero la configuración ya no es la misma.</li></ul></div><figure class="fig fig-esquema" id="11-diagrama-1"><div class="lienzo"><svg viewBox="0 0 960 460" style="min-width:740px" role="img" aria-label="Cinco caminos a la deriva. En el centro, el inventario del gestor con el estado deseado y la configuración de la OLT-NORTE-1. Alrededor, cinco causas que los separan: el cambio a mano por consola, que llega solo a la OLT; la tarea muerta en la cola, que deja la OLT a medias; el error de carga, que está solo en el inventario, como la serie de la casa 231; la restauración de un respaldo viejo, que hace volver atrás a la OLT; y el firmware nuevo, que cambia la OLT sola. Abajo, la reconciliación compara las dos columnas y decide.">
+  <defs>
+    <marker id="g11a-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="fl-muted"/></marker>
+    <marker id="g11a-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="g11a-fl-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-enl)"/></marker>
+  </defs>
+  
+  <rect x="300" y="110" width="160" height="200" rx="12" class="d-sis"/>
+  <text x="380" y="140" text-anchor="middle" class="t t-b">Inventario</text>
+  <text x="380" y="158" text-anchor="middle" class="t t-s">estado deseado</text>
+  <text x="380" y="190" text-anchor="middle" class="t t-s t-mono">0/5/3/1 hogar-200</text>
+  <text x="380" y="210" text-anchor="middle" class="t t-s t-mono">0/5/3/5 hogar-500-voz</text>
+  <text x="380" y="230" text-anchor="middle" class="t t-s t-mono">0/5/3/6 …E351</text>
+  <text x="380" y="250" text-anchor="middle" class="t t-s t-mono">0/5/3/9 libre</text>
+
+  <rect x="500" y="110" width="160" height="200" rx="12" class="d-oper"/>
+  <text x="580" y="140" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-1</text>
+  <text x="580" y="158" text-anchor="middle" class="t t-s">configuración real</text>
+  <text x="580" y="190" text-anchor="middle" class="t t-s t-mono">0/5/3/1 hogar-500</text>
+  <text x="580" y="210" text-anchor="middle" class="t t-s t-mono">0/5/3/5 hogar-500-voz</text>
+  <text x="580" y="230" text-anchor="middle" class="t t-s t-mono">0/5/3/6 …E531</text>
+  <text x="580" y="250" text-anchor="middle" class="t t-s t-mono">0/5/3/9 EJMP0003A0F1</text>
+  <text x="480" y="290" text-anchor="middle" class="t t-xs t-b k-apl">≠ DERIVA ≠</text>
+
+  
+  <rect x="20" y="60" width="230" height="62" rx="10" class="caja"/>
+  <text x="34" y="84" class="t t-s t-b">Error de carga</text>
+  <text x="34" y="102" class="t t-s t-m">la serie de la casa 231, al revés</text>
+  <path d="M250 98 L296 170" class="ln s-apl" style="stroke-width:1.8" marker-end="url(#g11a-fl-apl)"/>
+
+  <rect x="20" y="230" width="230" height="62" rx="10" class="caja"/>
+  <text x="34" y="254" class="t t-s t-b">Tarea muerta en la cola</text>
+  <text x="34" y="272" class="t t-s t-m">el inventario cree que se hizo</text>
+  <path d="M250 258 L296 240" class="ln s-apl" style="stroke-width:1.8" marker-end="url(#g11a-fl-apl)"/>
+
+  
+  <rect x="710" y="30" width="230" height="62" rx="10" class="caja"/>
+  <text x="724" y="54" class="t t-s t-b">Cambio a mano</text>
+  <text x="724" y="72" class="t t-s t-m">Rodrigo, sábado 2:50, por consola</text>
+  <path d="M710 70 L664 130" class="ln s-apl" style="stroke-width:1.8" marker-end="url(#g11a-fl-apl)"/>
+
+  <rect x="710" y="150" width="230" height="62" rx="10" class="caja"/>
+  <text x="724" y="174" class="t t-s t-b">Respaldo viejo restaurado</text>
+  <text x="724" y="192" class="t t-s t-m">la OLT vuelve una semana atrás</text>
+  <path d="M710 182 L664 200" class="ln s-apl" style="stroke-width:1.8" marker-end="url(#g11a-fl-apl)"/>
+
+  <rect x="710" y="270" width="230" height="62" rx="10" class="caja"/>
+  <text x="724" y="294" class="t t-s t-b">Firmware nuevo</text>
+  <text x="724" y="312" class="t t-s t-m">cambia un valor por defecto</text>
+  <path d="M710 296 L664 270" class="ln s-apl" style="stroke-width:1.8" marker-end="url(#g11a-fl-apl)"/>
+
+  
+  <rect x="300" y="360" width="360" height="74" rx="12" class="c-enl"/>
+  <text x="480" y="390" text-anchor="middle" class="t t-b">Reconciliación</text>
+  <text x="480" y="412" text-anchor="middle" class="t t-s">lee las dos columnas, compara y decide quién gana</text>
+  <path d="M380 312 V356" class="ln s-enl" style="stroke-width:2" marker-end="url(#g11a-fl-enl)"/>
+  <path d="M580 312 V356" class="ln s-enl" style="stroke-width:2" marker-end="url(#g11a-fl-enl)"/>
+</svg></div><figcaption><b>Cinco caminos a la deriva.</b> En el centro, dos columnas enfrentadas: el inventario del gestor (estado deseado) y la configuración de la <code>OLT-NORTE-1</code>. Alrededor, cinco flechas que separan una de la otra, cada una con su origen: el cambio a mano por consola (llega solo a la OLT), la tarea muerta en la cola (deja la OLT a medias), el error de carga (solo en el inventario), la restauración de un respaldo viejo (la OLT vuelve atrás) y el firmware nuevo (la OLT cambia sola). Cada causa lleva un ejemplo de Las Acacias. Abajo, la reconciliación, que lee las dos columnas, las compara y decide.</figcaption></figure></section>
+<section><h2>Leer la OLT entera y compararla con el inventario</h2><div class="prose"><p>Reconciliar empieza por leer <b>toda</b> la configuración de la OLT, no una ONT por vez. La interfaz común del <i>driver</i> tiene una operación para eso, <code>leer_configuracion()</code>, y cada <i>driver</i> la cumple con la puerta que tenga: en la marca A del curso, <code>display current-configuration</code> por consola; en la marca B, <code>show running-config</code>; en una OLT con NETCONF, un <code>get-config</code> del almacén en uso, que devuelve el mismo contenido ya estructurado.</p><p>Lo que vuelve de la consola es texto, y aquí aparece la parte más trabajosa del capítulo: <b>el mismo dato escrito de formas distintas</b>. La OLT simulada del curso trae a propósito tres de las trampas que se ven en la vida real:</p><ul><li>La <b>marca A</b> escribe la serie en su configuración en hexadecimal: la ONT de Carmen, <code>EJMP0002D214</code>, aparece como <code>454A4D500002D214</code>, porque <code>EJMP</code> en código ASCII es <code>45 4A 4D 50</code>.</li><li>La <b>marca B</b> escribe los nombres de los perfiles en mayúsculas en su <code>show running-config</code>: <code>HOGAR-500-VOZ</code> donde el inventario dice <code>hogar-500-voz</code>.</li><li>La <b>marca B</b> no admite espacios en la descripción y los cambia por guiones bajos: «Casa 306» se vuelve <code>Casa_306</code>.</li></ul><p>Si el gestor compara el texto tal cual, cada una de esas diferencias aparece como una deriva, y el reporte se llena de falsas alarmas. Por eso, entre leer y comparar hay un paso obligatorio: <b>normalizar</b> (<i>normalize</i>), es decir, llevar los dos lados a una sola forma canónica. Posiciones como tuplas de cuatro números, series en el formato <code>EJMP</code> + 8 hexadecimales en mayúsculas, perfiles en minúsculas, descripciones sin espacios de más. En el esqueleto del curso, el <i>driver</i> convierte el texto en datos pero entrega los valores tal como los escribe la OLT (<code>leer_configuracion()</code> devuelve <code>{"texto", "onts"}</code>), y la normalización y la comparación viven en <code>gestor/reconciliacion.py</code>, que recibe la marca de cada OLT para saber qué mañas esperar. Otra opción válida es normalizar dentro del <i>driver</i>; lo que importa es que se haga en un solo lugar.</p></div><figure class="fig fig-flujo" id="11-diagrama-2"><div class="lienzo"><svg viewBox="0 0 980 600" style="min-width:780px" role="img" aria-label="Flujo de una reconciliación. Participantes: el reconciliador del gestor, el inventario, el driver de la marca A y la OLT-NORTE-1. 1 y 2: el reconciliador pide y recibe el estado deseado del inventario. 3: pide al driver leer_configuracion. 4: el driver manda display current-configuration. 5: recibe miles de líneas con paginación. 6: el driver convierte el texto en datos, con los valores tal como los escribe la OLT. 7: devuelve la lista observada. 8: el reconciliador normaliza (la serie de hexadecimal a EJMP), empareja por posición y clasifica. 9: aplica las reglas: lo seguro va a la cola, lo dudoso a una persona. 10: guarda el reporte de deriva.">
+  <defs>
+    <marker id="g11b-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="fl-muted"/></marker>
+    <marker id="g11b-fl-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker>
+    <marker id="g11b-fl-sis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--d-sis)"/></marker>
+  </defs>
+  <rect x="20" y="14" width="170" height="52" rx="10" class="caja"/><text x="105" y="37" text-anchor="middle" class="t t-b">Reconciliador</text><text x="105" y="55" text-anchor="middle" class="t t-s t-m">reconciliacion.py</text>
+  <rect x="230" y="14" width="150" height="52" rx="10" class="d-sis"/><text x="305" y="37" text-anchor="middle" class="t t-b">Inventario</text><text x="305" y="55" text-anchor="middle" class="t t-s">estado deseado</text>
+  <rect x="430" y="14" width="160" height="52" rx="10" class="c-tra"/><text x="510" y="37" text-anchor="middle" class="t t-b">Driver marca A</text><text x="510" y="55" text-anchor="middle" class="t t-s">lee y convierte</text>
+  <rect x="640" y="14" width="160" height="52" rx="10" class="c-red"/><text x="720" y="37" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-1</text><text x="720" y="55" text-anchor="middle" class="t t-s">consola SSH</text>
+  <line x1="105" y1="66" x2="105" y2="570" class="vida"/>
+  <line x1="305" y1="66" x2="305" y2="570" class="vida"/>
+  <line x1="510" y1="66" x2="510" y2="570" class="vida"/>
+  <line x1="720" y1="66" x2="720" y2="570" class="vida"/>
+
+  <line x1="105" y1="100" x2="301" y2="100" class="ln" style="stroke-width:2" marker-end="url(#g11b-fl-sis)"/>
+  <text x="115" y="92" class="t t-s">① deseado de OLT-NORTE-1</text>
+  <line x1="305" y1="128" x2="109" y2="128" class="ln ln-d" style="stroke-width:2" marker-end="url(#g11b-fl-sis)"/>
+  <text x="120" y="146" class="t t-s">② 200 ONT: serie, plan, desc.</text>
+
+  <line x1="105" y1="182" x2="506" y2="182" class="ln" style="stroke-width:2" marker-end="url(#g11b-fl)"/>
+  <text x="115" y="174" class="t t-s">③ leer_configuracion()</text>
+  <line x1="510" y1="214" x2="716" y2="214" class="ln s-red" style="stroke-width:2.2" marker-end="url(#g11b-fl-red)"/>
+  <text x="520" y="190" class="t t-s">④ <tspan class="t-mono">display</tspan></text><text x="534" y="206" class="t t-s t-mono">current-configuration</text>
+  <line x1="720" y1="246" x2="514" y2="246" class="ln s-red ln-d" style="stroke-width:2.2" marker-end="url(#g11b-fl-red)"/>
+  <text x="530" y="264" class="t t-s">⑤ miles de líneas · --More--</text>
+  <path d="M510 286 h44 v34 h-40" class="ln" style="stroke-width:1.6" marker-end="url(#g11b-fl)"/>
+  <text x="562" y="298" class="t t-s">⑥ texto → datos;</text>
+  <text x="562" y="314" class="t t-s t-mono">tal como la escribe la OLT</text>
+  <line x1="510" y1="350" x2="109" y2="350" class="ln ln-d" style="stroke-width:2" marker-end="url(#g11b-fl)"/>
+  <text x="120" y="368" class="t t-s">⑦ lista observada (454A4D50…)</text>
+
+  <path d="M105 394 h44 v34 h-40" class="ln s-apl" style="stroke-width:1.6"/>
+  <text x="158" y="406" class="t t-s k-apl">⑧ normaliza y empareja por posición;</text>
+  <text x="158" y="422" class="t t-s k-apl">falta · sobra · distinta</text>
+  <path d="M105 450 h44 v34 h-40" class="ln" style="stroke-width:1.6" marker-end="url(#g11b-fl)"/>
+  <text x="158" y="462" class="t t-s">⑨ reglas: lo seguro, a la cola;</text>
+  <text x="158" y="478" class="t t-s">lo dudoso, a una persona</text>
+  <line x1="105" y1="530" x2="301" y2="530" class="ln" style="stroke-width:2" marker-end="url(#g11b-fl-sis)"/>
+  <text x="115" y="522" class="t t-s">⑩ reporte de deriva</text>
+
+  <g class="t t-xs t-b">
+    <path d="M870 86v188" class="ln s-red" style="stroke-width:3"/><text x="880" y="170" class="k-red">LEER LOS</text><text x="880" y="184" class="k-red">DOS LADOS</text>
+    <path d="M870 282v94" class="ln s-tra" style="stroke-width:3"/><text x="880" y="332" class="k-tra">NORMALIZAR</text>
+    <path d="M870 388v44" class="ln s-apl" style="stroke-width:3"/><text x="880" y="414" class="k-apl">COMPARAR</text>
+    <path d="M870 444v96" class="ln" style="stroke-width:3"/><text x="880" y="490" class="t-m">DECIDIR</text>
+  </g>
+</svg></div><figcaption><b>Una reconciliación paso a paso.</b> Cuatro participantes: el reconciliador del gestor, el inventario, el <i>driver</i> de la marca A y la <code>OLT-NORTE-1</code>. ① El reconciliador pide el estado deseado de la OLT al inventario y ② recibe la lista de ONT con su serie, plan y descripción. ③ Pide al <i>driver</i> <code>leer_configuracion()</code>; ④ el <i>driver</i> manda <code>display current-configuration</code> y ⑤ recibe miles de líneas de texto, con paginación. ⑥ El <i>driver</i> las convierte en datos, con los valores tal como los escribe la OLT. ⑦ Devuelve la lista observada. ⑧ El reconciliador normaliza (serie de hexadecimal a <code>EJMP…</code>, perfiles en minúsculas), empareja por posición y clasifica cada diferencia. ⑨ Aplica las reglas de quién gana: lo seguro pasa a la cola como trabajo, lo dudoso va a una persona. ⑩ Guarda el reporte de deriva. A la derecha, las fases: leer los dos lados, normalizar, comparar y decidir.</figcaption></figure><div class="prose"><p>Para comparar, el gestor tiene que saber qué ONT de un lado corresponde a cuál del otro: <b>emparejar</b> (<i>match</i>). La llave natural es la <b>serie</b>, porque es del equipo y no cambia; la posición es la segunda llave. Emparejar por las dos permite ver algo que una sola llave escondería: la misma serie en otra posición, que es una ONT <b>movida</b>, no una que falta y otra que sobra.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Compara el inventario con la OLT simulada</h3></div><p>Vas a hacer tres cambios a mano en la consola de la OLT simulada, como lo haría alguien de guardia, y a comparar después lo que dice el gestor con lo que tiene la OLT. Necesitas el proyecto del curso, <code>gestor-olt-ejemplo</code>, instalado como dice su <code>README.md</code>, y la OLT simulada de la marca A corriendo en otra terminal.</p><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-c"># Terminal 1: la OLT simulada (queda corriendo)</div><div class="cmd-l"><code>python -m olt_simulada --marca A --nombre OLT-NORTE-1 --firmware A-5.2 --ssh 2201 --snmp 1161 --netconf 8301 --rest 8081</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-c"># Terminal 2: el inventario del gestor y la primera reconciliación</div><div class="cmd-l"><code>python -m olt_simulada.control --olt 8081 reiniciar</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor init --borrar</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor reconciliar --olt OLT-NORTE-1</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-c"># Terminal 2: los cambios a mano (clave gestor123)</div><div class="cmd-l"><code>ssh -p 2201 gestor@127.0.0.1</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span><code>reiniciar</code> e <code>init --borrar</code> dejan la OLT y el inventario como de fábrica. La primera reconciliación ya muestra diferencias: la versión del proyecto compara al pie de la letra, y el resumen dice <code>{'distinta: serie': 200}</code>. Mira una línea cualquiera: <code>serie: inventario='EJMP0001B660' olt='454A4D500001B660'</code>.</span></li><li><span>En la consola, entra a modo configuración con <code>enable</code> y <code>config</code>, y haz tres cambios: autoriza la ONT que espera en el puerto 3 con <code>ont add 0/5/3 9 sn EJMP0003A0F1 profile hogar-500 desc "Casa 240"</code>, cambia el plan de Elena con <code>ont modify 0/5/3 1 profile hogar-500</code> y cambia la descripción de Carmen con <code>ont modify 0/5/3 5 desc "CASA 214"</code>. Sal con <code>quit</code> hasta cerrar la sesión.</span></li><li><span>Corre de nuevo <code>python -m gestor reconciliar --olt OLT-NORTE-1</code> y lee el reporte.</span></li><li><span>Abre <code>gestor/reconciliacion.py</code> y mejora sus funciones <code>normalizar_serie</code>, <code>normalizar_perfil</code> y <code>normalizar_descripcion</code>, que hoy solo quitan espacios. Las de abajo son las de la solución. Vuelve a reconciliar y compara.</span></li><li><span>La solución, <code>python soluciones/cap11/reconciliar.py</code>, hace sus propios cambios a mano en las dos OLT (en una base temporal) y muestra la comparación ingenua y la normalizada, una al lado de la otra. Para la <code>OLT-NORTE-3</code> necesita el <i>driver</i> B completo, así que usa el de <code>soluciones/cap06/</code>; levanta también esa OLT, como dice el README.</span></li></ol><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">HEX = re.compile(r"^[0-9A-F]{16}$")</span>
+<span class="ln"></span>
+<span class="ln">def normalizar_serie(valor, marca):</span>
+<span class="ln">    """La marca A escribe EJMP0001A2B3 como 454A4D500001A2B3 (los 4 primeros caracteres en hex)."""</span>
+<span class="ln">    valor = (valor or "").strip().upper()</span>
+<span class="ln">    if HEX.match(valor):</span>
+<span class="ln">        valor = bytes.fromhex(valor[:8]).decode("ascii") + valor[8:]</span>
+<span class="ln">    return valor</span>
+<span class="ln"></span>
+<span class="ln">def normalizar_perfil(valor, marca):</span>
+<span class="ln">    """La marca B escribe los perfiles en mayúsculas en su configuración."""</span>
+<span class="ln">    return (valor or "").strip().lower()</span>
+<span class="ln"></span>
+<span class="ln">def normalizar_descripcion(valor, marca):</span>
+<span class="ln">    """La marca B no admite espacios en el nombre: «Casa 306» llega como Casa_306."""</span>
+<span class="ln">    valor = (valor or "").strip()</span>
+<span class="ln">    if marca == "B":</span>
+<span class="ln">        valor = valor.replace("_", " ")</span>
+<span class="ln">    return " ".join(valor.split())</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p><b>Qué observar:</b> sin normalizar, la marca A da unas 200 diferencias (todas las series, porque las escribe en hexadecimal: <code>454A4D500001A2B3</code> es <code>EJMP0001A2B3</code>) y la marca B, 41 (perfiles en mayúsculas y <code>_</code> en los nombres). Normalizando, quedan solo los cambios hechos a mano. De los tres tuyos, dos son deriva de verdad: la ONT <code>0/5/3/9</code> sobra en la OLT y el plan de Elena es distinto (<code>hogar-200</code> en el inventario, <code>hogar-500</code> en la OLT). El tercero, «CASA 214» frente a «Casa 214», es una diferencia de formato o no, según decidas comparar las descripciones con mayúsculas o sin ellas; esa decisión es una regla de negocio, no un detalle técnico. En la solución, los tres cambios son otros (un plan distinto, una ONT que falta y una que sobra) y quedan exactamente tres diferencias.</p></div></section>
+<section><h2>Falta, sobra o está distinta</h2><div class="prose"><p>Con las dos listas emparejadas, cada diferencia cae en uno de tres tipos. Conviene nombrarlos siempre igual, porque cada uno tiene causas y remedios distintos:</p><ul><li><b>Falta en la OLT</b>: el inventario dice que la ONT existe y la OLT no la tiene. Causas típicas: la OLT restaurada de un respaldo viejo, una tarea de alta que murió antes de autorizar, alguien que la borró a mano. Si el cliente está activo, casi seguro está sin servicio.</li><li><b>Sobra en la OLT</b>: la OLT tiene una ONT que el inventario no conoce. Causas típicas: un alta a mano, como la de Rodrigo, o una baja que el inventario registró pero que nunca llegó a la OLT. Puede ser un cliente que navega sin que el sistema lo sepa, o una ONT vieja que ocupa un número que nadie puede usar.</li><li><b>Está distinta</b>: las dos la tienen, pero algún campo no coincide: el plan, la descripción, la posición (una ONT movida) o incluso la serie, como en la casa 231.</li></ul></div><figure class="fig fig-esquema" id="11-diagrama-3"><div class="lienzo"><svg viewBox="0 0 960 440" style="min-width:740px" role="img" aria-label="Tres tipos de diferencia. Dos círculos que se cruzan: a la izquierda, las ONT del inventario; a la derecha, las de la OLT. En la parte izquierda que no se cruza, falta en la OLT, por ejemplo la ONT de una tarea muerta. En la parte derecha que no se cruza, sobra en la OLT, como la ONT EJMP0003A0F1 autorizada a mano. En el cruce, las ONT que están en los dos lados: la mayoría coincide y unas pocas están distintas: el plan de Elena, la descripción de Carmen y la serie de la casa 231. Debajo de cada zona, quién suele tener razón.">
+  <circle cx="370" cy="200" r="170" class="d-sis" style="opacity:.55"/>
+  <circle cx="590" cy="200" r="170" class="d-oper" style="opacity:.55"/>
+  <text x="250" y="52" text-anchor="middle" class="t t-b">Inventario</text>
+  <text x="710" y="52" text-anchor="middle" class="t t-b">OLT-NORTE-1</text>
+
+  <text x="275" y="150" text-anchor="middle" class="t t-b k-sis">Falta en la OLT</text>
+  <text x="275" y="172" text-anchor="middle" class="t t-s">la ONT de una</text>
+  <text x="275" y="188" text-anchor="middle" class="t t-s">tarea muerta</text>
+  <text x="275" y="204" text-anchor="middle" class="t t-s">o de un respaldo viejo</text>
+
+  <text x="685" y="150" text-anchor="middle" class="t t-b k-oper">Sobra en la OLT</text>
+  <text x="685" y="172" text-anchor="middle" class="t t-s t-mono">EJMP0003A0F1</text>
+  <text x="685" y="188" text-anchor="middle" class="t t-s">autorizada a mano</text>
+  <text x="685" y="204" text-anchor="middle" class="t t-s">el sábado a las 2:50</text>
+
+  <text x="480" y="104" text-anchor="middle" class="t t-s t-m">en los dos lados</text>
+  <text x="480" y="124" text-anchor="middle" class="t t-s t-m">197 coinciden</text>
+  <rect x="412" y="140" width="136" height="120" rx="8" class="c-apl"/>
+  <text x="480" y="160" text-anchor="middle" class="t t-xs t-b k-apl">DISTINTAS</text>
+  <text x="480" y="182" text-anchor="middle" class="t t-s">plan de Elena</text>
+  <text x="480" y="204" text-anchor="middle" class="t t-s">desc. de Carmen</text>
+  <text x="480" y="226" text-anchor="middle" class="t t-s">serie casa 231</text>
+  <text x="480" y="248" text-anchor="middle" class="t t-s t-m">(…E351 / …E531)</text>
+
+  <rect x="40" y="382" width="260" height="48" rx="8" class="caja"/>
+  <text x="170" y="402" text-anchor="middle" class="t t-s t-b">suele ganar el inventario</text>
+  <text x="170" y="420" text-anchor="middle" class="t t-s t-m">si el cliente está activo</text>
+  <rect x="350" y="382" width="260" height="48" rx="8" class="caja"/>
+  <text x="480" y="402" text-anchor="middle" class="t t-s t-b">depende del campo</text>
+  <text x="480" y="420" text-anchor="middle" class="t t-s t-m">plan: inventario · serie: persona</text>
+  <rect x="660" y="382" width="260" height="48" rx="8" class="caja"/>
+  <text x="790" y="402" text-anchor="middle" class="t t-s t-b">casi siempre, una persona</text>
+  <text x="790" y="420" text-anchor="middle" class="t t-s t-m">puede ser un cliente real</text>
+</svg></div><figcaption><b>Tres tipos de diferencia.</b> Dos círculos que se cruzan: a la izquierda, las ONT del inventario; a la derecha, las de la OLT. En la parte del círculo izquierdo que no se cruza, «falta en la OLT», con un ejemplo: la ONT de una tarea muerta. En la parte del círculo derecho que no se cruza, «sobra en la OLT», con la ONT <code>EJMP0003A0F1</code> autorizada a mano. En el cruce, las ONT que están en los dos lados; la mayoría coincide (en gris) y unas pocas están distintas (resaltadas): el plan de Elena, la descripción de Carmen y la serie de la casa 231. Debajo de cada zona, quién suele tener razón.</figcaption></figure><div class="prose"><p>Detecta la deriva tú mismo en la OLT simulada del laboratorio.</p></div><div class="lab" id="11-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Detector de deriva</h3></div><p class="hint">Haz cambios a mano en la consola de la OLT simulada (autorizar, borrar, cambiar un plan o una descripción) o simula una tarea muerta y una restauración de respaldo. Después corre la reconciliación y mira cómo aparece cada cambio en el reporte, clasificado por tipo. Prende y apaga la normalización para ver cuántas diferencias son solo de formato.</p><style>
+[id="11-lab-1"] .g11a-dos{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}
+[id="11-lab-1"] .g11a-pane{border:1px solid var(--line);border-radius:8px;background:var(--paper);min-width:0}
+[id="11-lab-1"] .g11a-pane h4{margin:0;padding:8px 10px;font:600 .8rem var(--f-display);color:var(--muted);border-bottom:1px solid var(--line)}
+[id="11-lab-1"] .g11a-pane pre{margin:0;padding:8px 10px;font:500 .74rem/1.55 var(--f-mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+[id="11-lab-1"] .g11a-pane pre .c{color:var(--accent);font-weight:700}
+[id="11-lab-1"] table{width:100%;border-collapse:collapse;font:500 .8rem var(--f-display)}
+[id="11-lab-1"] td,[id="11-lab-1"] th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+[id="11-lab-1"] td code{font-size:.74rem;overflow-wrap:anywhere}
+[id="11-lab-1"] .g11a-t{font-weight:700;white-space:nowrap}
+[id="11-lab-1"] .g11a-t.falta{color:var(--d-sis)}
+[id="11-lab-1"] .g11a-t.sobra{color:var(--accent)}
+[id="11-lab-1"] .g11a-t.dist{color:var(--warm)}
+[id="11-lab-1"] .g11a-t.fmt{color:var(--muted)}
+</style>
+<div class="btns" role="group" aria-label="Cambios a mano y otras fuentes de deriva">
+  <button type="button" data-a="alta" aria-pressed="false">Alta a mano: EJMP0003A0F1 en 9</button>
+  <button type="button" data-a="borra" aria-pressed="false">Borrar a mano la ONT 28</button>
+  <button type="button" data-a="plan" aria-pressed="false">Plan de Elena a 500, a mano</button>
+  <button type="button" data-a="desc" aria-pressed="false">Descripción de Carmen: «CASA 214»</button>
+  <button type="button" data-a="muerta" aria-pressed="false">Tarea muerta: alta de la ONT 17</button>
+  <button type="button" data-a="resp" aria-pressed="false">Restaurar un respaldo viejo</button>
+</div>
+<div class="btns"><button type="button" id="g11a-norm" aria-pressed="true">Normalizar antes de comparar</button><button type="button" id="g11a-mayus" aria-pressed="false">Ignorar mayúsculas en la descripción</button><button type="button" id="g11a-rei">Empezar de nuevo</button></div>
+<div class="g11a-dos">
+  <div class="g11a-pane"><h4>OLT-NORTE-1 · display current-configuration (puerto 3)</h4><pre id="g11a-cfg"></pre></div>
+  <div class="g11a-pane"><h4>Reporte de deriva</h4><div class="tbl" id="g11a-rep"></div></div>
+</div>
+<div class="readout texto" id="g11a-out" aria-live="polite"></div>
+<p class="hint">Un tramo del puerto <code>0/5/3</code> de la OLT simulada de la marca A, que escribe la serie en hexadecimal (EJMP = 454A4D50). La casa 231 trae su error de carga desde el principio: el inventario dice <code>EJMP0002E351</code>.</p></div></section>
+<section><h2>Quién gana: corregir la OLT, corregir el inventario o preguntar</h2><div class="prose"><p>Encontrar una diferencia es la mitad del trabajo. La otra mitad es decidir <b>quién tiene razón</b>, y no hay una respuesta única. Un principio ordena casi todos los casos:</p><ul><li>El <b>inventario manda en lo que decidió el negocio</b>: qué plan tiene cada cliente, qué servicios contrató, qué ONT está dada de baja. Esos datos vienen del BSS y del OSS, y si la OLT no coincide, se corrige la OLT.</li><li>La <b>OLT manda en lo que mide la red</b>: si la ONT está en línea, su potencia, el firmware de la propia OLT. Esos datos van a la columna de <b>estado observado</b> y nunca son deriva: el gestor solo los copia.</li><li>Lo que <b>no encaja</b> en ninguno de los dos va a una persona.</li></ul><p>Con ese principio, Fibra Ejemplo escribe sus reglas como una tabla que el reconciliador aplica una por una:</p><div class="tbl"><table><thead><tr><th>Diferencia</th><th>Regla</th><th>Por qué</th></tr></thead><tbody><tr><td>Distinta: plan</td><td>Corregir la OLT con <code>aplicar_plan</code></td><td>El plan lo pagó el cliente: manda el BSS</td></tr><tr><td>Distinta: descripción</td><td>Corregir la OLT, sin avisar</td><td>Es un dato cosmético</td></tr><tr><td>Falta en la OLT, cliente activo</td><td>Corregir la OLT con el alta idempotente</td><td>El cliente está sin servicio</td></tr><tr><td>Falta en la OLT, cliente dado de baja</td><td>Corregir el inventario</td><td>La baja ya se hizo; el inventario se atrasó</td></tr><tr><td>Sobra en la OLT, ONT en línea</td><td>Escalar a una persona</td><td>Puede ser un cliente real sin registrar</td></tr><tr><td>Sobra en la OLT, apagada hace más de 30 días</td><td>Proponer borrarla, con aprobación</td><td>Ocupa un número; nadie la usa</td></tr><tr><td>Distinta: serie</td><td>Escalar a una persona</td><td>Uno de los dos está mal y no se sabe cuál</td></tr></tbody></table></div><p>Fíjate en dos reglas. La de la <b>ONT que sobra y está en línea</b> no se corrige sola nunca: borrarla dejaría sin servicio a alguien que quizá paga, como el cliente pyme de Rodrigo. Lo correcto es mostrarla, buscar la orden o el incidente que la explica y <b>cargarla en el inventario</b>. Y la de la <b>serie distinta</b> necesita a alguien que mire la ONT de verdad, o su etiqueta en una foto de la instalación: en la casa 231, la ONT física es la que manda, y lo que se corrige es el inventario.</p><p>Hay una tercera opción que conviene tener siempre: <b>no tocar</b> una OLT mientras alguien trabaja en ella. Un reconciliador automático que «corrige» la OLT en medio de un incidente puede deshacer justo el arreglo de emergencia del ingeniero de guardia. Por eso el gestor permite poner una OLT en <b>modo mantenimiento</b>: se sigue reconciliando y reportando, pero no se corrige nada solo.</p></div><div class="lab" id="11-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Quién gana</h3></div><p class="hint">Para cada diferencia del reporte de la <code>OLT-NORTE-1</code>, elige qué hacer: corregir la OLT, corregir el inventario o escalar a una persona. Mira el resultado de cada decisión: qué clientes quedan con servicio, cuáles lo pierden y qué queda pendiente. Después aplica las reglas de Fibra Ejemplo de una vez y compara.</p><style>
+[id="11-lab-2"] .g11b-l{display:grid;gap:8px}
+[id="11-lab-2"] .g11b-r{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--paper)}
+[id="11-lab-2"] .g11b-r .d{font:500 .86rem var(--f-display);min-width:0}
+[id="11-lab-2"] .g11b-r .d small{display:block;color:var(--muted);font-size:.76rem}
+[id="11-lab-2"] .g11b-r .res{grid-column:1/-1;font:500 .8rem var(--f-display)}
+[id="11-lab-2"] .g11b-r .res.bien{color:var(--good)}
+[id="11-lab-2"] .g11b-r .res.mal{color:var(--warm);font-weight:600}
+[id="11-lab-2"] .g11b-r .res.med{color:var(--muted)}
+[id="11-lab-2"] .g11b-r.mal{border-color:var(--warm)}
+</style>
+<div class="g11b-l" id="g11b-l"></div>
+<div class="btns"><button type="button" class="primary" id="g11b-reglas">Aplicar las reglas de Fibra Ejemplo</button><button type="button" id="g11b-todo-olt">Todo: corregir la OLT</button><button type="button" id="g11b-rei">Empezar de nuevo</button></div>
+<div class="readout texto" id="g11b-out" aria-live="polite"></div>
+<p class="hint">Las diferencias son del reporte de la <code>OLT-NORTE-1</code> del lunes. Lo que «de verdad» pasó con cada una está oculto: lo descubres al decidir.</p></div></section>
+<section><h2>Reconciliar todo el tiempo o cada noche</h2><div class="prose"><p>¿Cada cuánto se reconcilia? La respuesta depende del costo de leer una OLT y del riesgo de no enterarse.</p><p><b>Leer una OLT entera cuesta.</b> Por consola, <code>display current-configuration</code> de una OLT con un par de miles de ONT son miles de líneas, que salen por páginas y ocupan una de las pocas sesiones que la OLT admite; puede tomar uno o varios minutos y cargar su tarjeta de control, la misma que atiende al colector y a las altas. Por NETCONF es más rápido y más limpio, pero igual pesa. Por eso hay tres estrategias, y un gestor maduro las combina:</p><ul><li><b>Por tarea</b>: después de cada cambio, la tarea idempotente ya lee y verifica la ONT que tocó. Es una reconciliación pequeña, de una sola ONT, gratis.</li><li><b>Por evento</b>: muchas OLT avisan cuando alguien cambia su configuración, con un <i>trap</i> SNMP (capítulo 4) o un mensaje de <b>syslog</b>, el registro de eventos que la OLT envía a un servidor central. El gestor puede reconciliar esa OLT poco después del aviso. Así, el alta a mano de Rodrigo habría aparecido en el reporte a las 3:10 y no el lunes.</li><li><b>Completa, cada noche</b>: todas las OLT, una por vez por trabajador, en el horario de menos tráfico. Atrapa lo que los avisos no cuentan: una OLT restaurada, un firmware nuevo, una tarea que murió sin que nadie la mirara.</li></ul><p>La idea de fondo es la de un <b>bucle de control</b> (<i>control loop</i>): mirar el estado real, compararlo con el deseado y actuar para acercarlos, una y otra vez. Es la misma idea con la que trabajan los orquestadores de contenedores como Kubernetes, y es la que hace que un gestor de OLT se parezca más a un termostato que a un <i>script</i>.</p></div></section>
+<section><h2>El reporte de deriva como indicador de salud</h2><div class="prose"><p>El reporte de cada reconciliación no sirve solo para corregir: <b>contado a lo largo del tiempo, dice cómo trabaja el operador</b>. Fibra Ejemplo mira cada mañana tres números por OLT y por central: cuántas diferencias nuevas aparecieron, de qué tipo y de qué origen (cambio a mano, tarea muerta, error de carga).</p></div><figure class="fig fig-comparacion" id="11-diagrama-4"><div class="lienzo"><svg viewBox="0 0 960 380" style="min-width:740px" role="img" aria-label="La deriva de dos semanas. Barras apiladas por día durante catorce días, con tres tipos: falta, sobra y distinta. La mayoría de los días hay entre 2 y 6 diferencias nuevas. El sábado de la segunda semana hay un pico de 31, casi todas sobra en la OLT y distinta: plan, la noche en que el gestor estuvo detenido. Una línea punteada marca el objetivo de menos de 5 diferencias nuevas por día en las 20 OLT.">
+  <line x1="70" y1="310" x2="930" y2="310" class="ln"/>
+  <line x1="70" y1="40" x2="70" y2="310" class="ln"/>
+  <text x="62" y="314" text-anchor="end" class="t t-s t-m">0</text>
+  <text x="62" y="234" text-anchor="end" class="t t-s t-m">10</text>
+  <text x="62" y="154" text-anchor="end" class="t t-s t-m">20</text>
+  <text x="62" y="74" text-anchor="end" class="t t-s t-m">30</text>
+  <line x1="70" y1="230" x2="930" y2="230" class="ln" style="stroke-width:.5"/>
+  <line x1="70" y1="150" x2="930" y2="150" class="ln" style="stroke-width:.5"/>
+  <line x1="70" y1="70" x2="930" y2="70" class="ln" style="stroke-width:.5"/>
+  <text x="20" y="30" class="t t-s t-m">diferencias nuevas por día (20 OLT)</text>
+  
+  <line x1="70" y1="270" x2="930" y2="270" class="ln s-enl" style="stroke-width:2;stroke-dasharray:6 4"/>
+  <text x="926" y="264" text-anchor="end" class="t t-s k-enl">objetivo: menos de 5</text>
+    
+  <g>
+    
+    <rect x="90" y="286" width="34" height="8" class="d-sis"/><rect x="90" y="278" width="34" height="8" class="c-red"/><rect x="90" y="294" width="34" height="16" class="c-apl"/>
+    <rect x="150" y="294" width="34" height="16" class="c-apl"/><rect x="150" y="286" width="34" height="8" class="c-red"/>
+    <rect x="210" y="286" width="34" height="24" class="c-apl"/><rect x="210" y="270" width="34" height="16" class="c-red"/><rect x="210" y="262" width="34" height="8" class="d-sis"/>
+    <rect x="270" y="294" width="34" height="16" class="c-apl"/>
+    <rect x="330" y="286" width="34" height="24" class="c-apl"/><rect x="330" y="278" width="34" height="8" class="d-sis"/>
+    <rect x="390" y="294" width="34" height="16" class="c-apl"/><rect x="390" y="278" width="34" height="16" class="c-red"/>
+    <rect x="450" y="302" width="34" height="8" class="c-apl"/><rect x="450" y="294" width="34" height="8" class="c-red"/>
+    <rect x="510" y="286" width="34" height="24" class="c-apl"/><rect x="510" y="278" width="34" height="8" class="c-red"/>
+    <rect x="570" y="294" width="34" height="16" class="c-apl"/><rect x="570" y="286" width="34" height="8" class="d-sis"/>
+    <rect x="630" y="278" width="34" height="32" class="c-apl"/><rect x="630" y="270" width="34" height="8" class="c-red"/>
+    <rect x="690" y="294" width="34" height="16" class="c-apl"/><rect x="690" y="286" width="34" height="8" class="c-red"/>
+    <rect x="750" y="190" width="34" height="120" class="c-apl"/><rect x="750" y="70" width="34" height="120" class="c-red"/><rect x="750" y="62" width="34" height="8" class="d-sis"/>
+    <rect x="810" y="294" width="34" height="16" class="c-apl"/><rect x="810" y="278" width="34" height="16" class="c-red"/>
+    <rect x="870" y="294" width="34" height="16" class="c-apl"/>
+  </g>
+  <text x="767" y="54" text-anchor="middle" class="t t-s t-b">31</text>
+  <text x="700" y="110" text-anchor="end" class="t t-s">el gestor detenido;</text>
+  <text x="700" y="126" text-anchor="end" class="t t-s">el NOC trabajó por consola</text>
+  <g class="t t-s t-m" text-anchor="middle">
+    <text x="107" y="328">M</text>
+    <text x="167" y="328">M</text>
+    <text x="227" y="328">J</text>
+    <text x="287" y="328">V</text>
+    <text x="347" y="328">S</text>
+    <text x="407" y="328">D</text>
+    <text x="467" y="328">L</text>
+    <text x="527" y="328">M</text>
+    <text x="587" y="328">M</text>
+    <text x="647" y="328">J</text>
+    <text x="707" y="328">V</text>
+    <text x="767" y="328">S</text>
+    <text x="827" y="328">D</text>
+    <text x="887" y="328">L</text>
+  </g>
+  <g class="t t-s">
+    <rect x="300" y="348" width="14" height="14" class="d-sis"/><text x="320" y="360">falta en la OLT</text>
+    <rect x="460" y="348" width="14" height="14" class="c-red"/><text x="480" y="360">sobra en la OLT</text>
+    <rect x="620" y="348" width="14" height="14" class="c-apl"/><text x="640" y="360">distinta</text>
+  </g>
+</svg></div><figcaption><b>La deriva de dos semanas.</b> Un gráfico de barras apiladas: catorce días en el eje horizontal y el número de diferencias nuevas en el vertical, con tres colores por tipo (falta, sobra, distinta). La mayoría de los días hay entre 2 y 6 diferencias. El sábado de la segunda semana hay un pico de 31, casi todas «sobra en la OLT» y «distinta: plan»: es la noche en que el gestor estuvo detenido y el NOC trabajó por consola. Una línea punteada marca el objetivo de Fibra Ejemplo: menos de 5 diferencias nuevas por día en las 20 OLT.</figcaption></figure><div class="prose"><p>Leído así, el reporte cuenta historias. Si casi toda la deriva es «cambio a mano», al gestor le falta una función que la gente necesita y por eso entra a la consola: es una lista de pendientes para el equipo de Valentina. Si es «tarea muerta», hay un problema de idempotencia o de reintentos. Si es «error de carga», el problema está antes, en cómo llegan las órdenes. Y una OLT que de repente acumula cientos de «falta en la OLT» probablemente se restauró de un respaldo viejo: hay que revisarla hoy, no esperar a los reclamos.</p></div><div class="caso"><b>Un caso real</b><p>Un operador FTTH de la región decidió, al poner en marcha su gestor, prohibir del todo el acceso por consola a las OLT. Duró tres semanas: en el primer incidente de madrugada, la gente de guardia necesitó la consola y la regla se rompió sin dejar rastro. Lo que funcionó fue lo contrario: permitir la consola, pero reconciliar cada OLT minutos después de cada cambio avisado por syslog y pedir que cada diferencia «sobra en la OLT» se cerrara con el número del incidente que la explicaba. En pocos meses, la deriva por cambios a mano bajó a casi nada, porque el gestor fue aprendiendo a hacer lo que antes solo se podía hacer por consola.</p></div><div class="ml"><b>En la práctica</b><p>Antes de encender la corrección automática, conviene correr el reconciliador unas semanas <b>solo en modo reporte</b>. El primer reporte de una red con años de cambios a mano suele tener cientos de diferencias, y muchas son formatos mal normalizados o reglas que no contemplaban un caso. Corregir eso primero evita que el gestor «arregle» de una vez cien ONT que en realidad estaban bien.</p></div><div class="prose"><p>La idea que deja el capítulo: <b>la OLT y el inventario se comparan siempre; cada diferencia tiene una regla de quién gana, y las dudosas las decide una persona.</b></p></div><div class="quiz"><h3>Pruébate</h3><details><summary>¿Qué es la deriva y por qué aparece aunque el gestor funcione bien?</summary><p>Es la distancia entre lo que el inventario dice que debería estar configurado y lo que la OLT tiene de verdad. Aparece porque el gestor no es la única puerta: hay cambios a mano, tareas que mueren, errores de carga, OLT restauradas de respaldos viejos y firmwares nuevos.</p></details><details><summary>¿Por qué hay que normalizar antes de comparar?</summary><p>Porque el mismo dato se escribe distinto según la marca y la puerta (la serie en hexadecimal, los perfiles en mayúsculas, los espacios cambiados por guiones bajos). Sin normalizar, el reporte se llena de diferencias que no son reales.</p></details><details><summary>¿Cuáles son los tres tipos de diferencia?</summary><p>Falta en la OLT (el inventario la tiene y la OLT no), sobra en la OLT (la OLT la tiene y el inventario no) y está distinta (las dos la tienen, pero algún campo no coincide).</p></details><details><summary>Una ONT sobra en la OLT y está en línea. ¿Por qué no se borra sola?</summary><p>Porque puede ser un cliente real que navega y quizá paga, autorizado a mano en una emergencia. Se escala a una persona, que busca la orden o el incidente y la carga en el inventario.</p></details><details><summary>¿Por qué la potencia de una ONT nunca es deriva?</summary><p>Porque es un dato que mide la red, no uno que decide el negocio: va a la columna de estado observado y la OLT siempre tiene razón.</p></details><details><summary>¿Qué dice del operador un reporte de deriva donde casi todo es «cambio a mano»?</summary><p>Que la gente entra a la consola para hacer cosas que el gestor todavía no sabe hacer: es una lista de funciones pendientes para el equipo del gestor.</p></details></div><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es syslog y cómo se clasifican sus mensajes por gravedad?<small>Pista: busca «<a href="https://www.rfc-editor.org/rfc/rfc5424" target="_blank" rel="noopener">RFC 5424</a> syslog severity».</small></li><li>¿Qué es la «distancia de edición» entre dos textos y cómo puede ayudar a detectar una serie cargada con dos cifras cambiadas de lugar?<small>Pista: busca «distancia de Levenshtein Damerau».</small></li><li>¿Qué son los almacenes «intended» y «operational» de la arquitectura NMDA y en qué se parecen a las columnas de estado deseado y observado?<small>Pista: busca «<a href="https://www.rfc-editor.org/rfc/rfc8342" target="_blank" rel="noopener">RFC 8342</a> NMDA».</small></li><li>¿Qué es la «infraestructura como código» y cómo trata la deriva entre el código y lo que de verdad está desplegado?<small>Pista: busca «infrastructure as code configuration drift».</small></li><li>¿Cómo guardan algunos operadores la historia de la configuración de sus equipos con un sistema de control de versiones como Git?<small>Pista: busca «Oxidized RANCID respaldo de configuraciones de red».</small></li></ol></div><div class="vids"><span>Para saber más</span><a class="vid" href="https://kubernetes.io/docs/concepts/architecture/controller/" target="_blank" rel="noopener">Controladores y el bucle de control, en la documentación de Kubernetes (inglés) <small>lectura</small></a><a class="vid" href="https://www.rfc-editor.org/rfc/rfc8342" target="_blank" rel="noopener">RFC 8342: Network Management Datastore Architecture, NMDA (inglés) <small>norma</small></a><a class="vid" href="https://docs.python.org/3/library/difflib.html" target="_blank" rel="noopener">difflib: comparar secuencias en Python (inglés) <small>referencia</small></a><a class="vid" href="https://aaramirez.github.io/telco/30-automatizacion-de-red.html" target="_blank" rel="noopener">Automatización de red, capítulo 30 de Cómo funciona un telco <small>lectura</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const BASE=[
+    [1,'EJMP0001A2B3','hogar-200','Los Sauces 14'],
+    [5,'EJMP0002D214','hogar-500-voz','Casa 214'],
+    [6,'EJMP0002E531','hogar-500','Casa 231'],
+    [12,'EJMP0001C469','hogar-200','Casa 236'],
+    [21,'EJMP0001147A','hogar-500','Casa 250'],
+    [27,'EJMP000193E3','hogar-500','Casa 199'],
+    [28,'EJMP00019AAB','hogar-500','Casa 253']
+  ];
+  let act={}, norm=true, mayus=false;
+  function estado(){
+    const inv=BASE.map(r=>r.slice()); inv[2][1]='EJMP0002E351';
+    let olt=BASE.map(r=>r.slice());
+    if(act.muerta){inv.push([17,'EJMP0003A0F4','hogar-500','Casa 238']);}
+    if(act.resp){olt=olt.filter(r=>r[0]!==27);} // la de la casa 199 se dio de alta después del respaldo
+    if(act.alta)olt.push([9,'EJMP0003A0F1','hogar-500','Casa 240']);
+    if(act.borra)olt=olt.filter(r=>r[0]!==28);
+    if(act.plan&&!act.resp||act.plan)olt.forEach(r=>{if(r[0]===1)r[2]='hogar-500';});
+    if(act.desc)olt.forEach(r=>{if(r[0]===5)r[3]='CASA 214';});
+    olt.sort((a,b)=>a[0]-b[0]);
+    return {inv,olt};
+  }
+  const hex=s=>'454A4D50'+s.slice(4);
+  function render(){
+    const {inv,olt}=estado();
+    $('#g11a-cfg').innerHTML=olt.map(r=>' ont add 0/5/3 '+r[0]+' sn-auth <span class="c">'+hex(r[1])+'</span> profile-name "'+r[2]+'" desc "'+r[3]+'"').join('\n');
+    const N=r=>({n:r[0],serie:norm?r[1]:r[1],plan:r[2],desc:mayus?r[3].toLowerCase():r[3]});
+    const oltLeida=olt.map(r=>({n:r[0],serie:norm?r[1]:hex(r[1]),plan:r[2],desc:mayus?r[3].toLowerCase():r[3]}));
+    const d={};inv.map(N).forEach(x=>d[x.serie]=x);
+    const o={};oltLeida.forEach(x=>o[x.serie]=x);
+    const rep=[];
+    Object.keys(d).forEach(s=>{if(!o[s]){
+      // ¿hay otra serie en la misma posición? (error de carga)
+      const otra=oltLeida.find(x=>x.n===d[s].n);
+      rep.push(otra&&norm&&otra.serie!==s&&!d[otra.serie]?['dist','distinta: serie','ONT '+d[s].n+': inventario '+s+', OLT '+otra.serie]:['falta','falta en la OLT','ONT '+d[s].n+' · '+s]);}});
+    Object.keys(o).forEach(s=>{if(!d[s]){const enInv=inv.map(N).find(x=>x.n===o[s].n);if(enInv&&norm&&!o[enInv.serie]&&enInv.serie!==s)return;rep.push(['sobra','sobra en la OLT','ONT '+o[s].n+' · '+s]);}});
+    Object.keys(d).forEach(s=>{if(o[s]){['plan','desc'].forEach(c=>{if(d[s][c]!==o[s][c])rep.push(['dist','distinta: '+(c==='plan'?'plan':'descripción'),'ONT '+d[s].n+': «'+d[s][c]+'» / «'+o[s][c]+'»']);});}});
+    $('#g11a-rep').innerHTML=rep.length?'<table><tr><th>Tipo</th><th>Detalle</th></tr>'+rep.map(r=>'<tr><td class="g11a-t '+r[0]+'">'+r[1]+'</td><td><code>'+r[2]+'</code></td></tr>').join('')+'</table>':'<p style="padding:8px 10px;margin:0">Sin diferencias.</p>';
+    const reales=rep.length;
+    let txt='<span class="big">'+reales+(reales===1?' diferencia':' diferencias')+' en el reporte</span>';
+    if(!norm)txt+='<span class="warn">Sin normalizar, todas las series se leen en hexadecimal y no coinciden con ninguna del inventario: cada ONT aparece dos veces, como «falta» y como «sobra». Son falsas alarmas.</span>';
+    else txt+='<span>La serie de la casa 231 aparece desde el principio: es el error de carga, no un cambio en la OLT.</span>';
+    if(act.desc&&norm)txt+=mayus?'<span>Ignorando mayúsculas, «CASA 214» y «Casa 214» son la misma descripción: la diferencia desaparece.</span>':'<span>«CASA 214» frente a «Casa 214»: ¿deriva o formato? Lo decide una regla de negocio.</span>';
+    if(act.resp)txt+='<span>El respaldo viejo borró la ONT 27, que se dio de alta después: aparece como «falta en la OLT».</span>';
+    $('#g11a-out').innerHTML=txt;
+  }
+  document.querySelectorAll('[id="11-lab-1"] [data-a]').forEach(b=>b.addEventListener('click',()=>{const a=b.dataset.a;act[a]=!act[a];b.setAttribute('aria-pressed',act[a]);render();}));
+  $('#g11a-norm').addEventListener('click',()=>{norm=!norm;$('#g11a-norm').setAttribute('aria-pressed',norm);render();});
+  $('#g11a-mayus').addEventListener('click',()=>{mayus=!mayus;$('#g11a-mayus').setAttribute('aria-pressed',mayus);render();});
+  $('#g11a-rei').addEventListener('click',()=>{act={};document.querySelectorAll('[id="11-lab-1"] [data-a]').forEach(b=>b.setAttribute('aria-pressed','false'));render();});
+  render();
+})();
+</script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  // verdad: qué opción es la buena y qué pasa con cada una
+  const D=[
+    {t:'Distinta: plan',x:'ONT 0/5/3/1 (Elena): inventario hogar-200, OLT hogar-500',regla:'olt',
+     r:{olt:['bien','La OLT vuelve a hogar-200, lo que Elena paga. Nadie lo nota.'],inv:['mal','El inventario dice 500, pero el BSS le cobra 200: Elena tiene un plan que no paga.'],esc:['med','Una persona confirma con el BSS y corrige la OLT. Bien, pero tardó.']}},
+    {t:'Distinta: descripción',x:'ONT 0/5/3/5 (Carmen): «Casa 214» / «CASA 214»',regla:'olt',
+     r:{olt:['bien','Se reescribe la descripción. Cosmético, sin efecto en el servicio.'],inv:['med','El inventario queda en mayúsculas. Inofensivo, pero se pierde el formato común.'],esc:['med','Una persona pierde cinco minutos en algo cosmético.']}},
+    {t:'Falta en la OLT, cliente activo',x:'ONT 0/5/3/17 (casa 238): la tarea de alta murió',regla:'olt',
+     r:{olt:['bien','El alta idempotente la completa: la casa 238 empieza a navegar.'],inv:['mal','Se borra del inventario: la casa 238 paga y queda sin servicio, y ya nadie lo sabe.'],esc:['med','Una persona reintenta el alta. La casa 238 espera unas horas más.']}},
+    {t:'Falta en la OLT, cliente dado de baja',x:'ONT 0/5/2/14: baja hecha hace un mes, el inventario no se actualizó',regla:'inv',
+     r:{olt:['mal','Se vuelve a autorizar la ONT de un ex cliente: un número ocupado y una ONT que podría navegar gratis.'],inv:['bien','El inventario marca la baja y libera el número 14.'],esc:['med','Una persona confirma la baja y corrige el inventario.']}},
+    {t:'Sobra en la OLT, ONT en línea',x:'ONT 0/5/3/9 EJMP0003A0F1: alta a mano del sábado 2:50',regla:'esc',
+     r:{olt:['mal','Se borra la ONT: el cliente pyme que Rodrigo rescató de madrugada vuelve a quedar sin servicio.'],inv:['med','Se carga en el inventario sin orden ni cliente: nadie la factura.'],esc:['bien','Una persona encuentra el incidente de Rodrigo y la orden del cliente pyme, y la carga en el inventario.']}},
+    {t:'Sobra en la OLT, apagada hace 40 días',x:'ONT 0/5/6/22: sin luz desde hace 40 días, sin orden',regla:'esc',
+     r:{olt:['med','Se borra sin preguntar. Esta vez salió bien, pero la regla pide aprobación.'],inv:['mal','Se carga en el inventario una ONT que nadie usa: el número 22 queda ocupado para siempre.'],esc:['bien','Una persona aprueba la propuesta de borrarla y el número 22 queda libre.']}},
+    {t:'Distinta: serie',x:'ONT 0/5/3/6 (casa 231): inventario EJMP0002E351, OLT EJMP0002E531',regla:'esc',
+     r:{olt:['mal','Se cambia la serie en la OLT: la ONT real de la casa 231 deja de ser reconocida y la casa queda sin servicio.'],inv:['med','Se corrige el inventario sin mirar: esta vez acierta, por suerte.'],esc:['bien','Una persona mira la foto de la instalación: la ONT física es la E531. Se corrige el inventario.']}}
+  ];
+  const OP={olt:'Corregir la OLT',inv:'Corregir el inventario',esc:'Escalar a una persona'};
+  let sel=D.map(()=>null);
+  function render(){
+    $('#g11b-l').innerHTML=D.map((d,i)=>{const s=sel[i];const r=s?d.r[s]:null;
+      return '<div class="g11b-r'+(r&&r[0]==='mal'?' mal':'')+'"><span class="d">'+d.t+'<small>'+d.x+'</small></span><select data-i="'+i+'" aria-label="Qué hacer con: '+d.t+'"><option value="">elige…</option>'+Object.keys(OP).map(k=>'<option value="'+k+'"'+(s===k?' selected':'')+'>'+OP[k]+'</option>').join('')+'</select>'+(r?'<span class="res '+r[0]+'">'+r[1]+'</span>':'')+'</div>';}).join('');
+    document.querySelectorAll('[id="11-lab-2"] select').forEach(x=>x.addEventListener('change',()=>{sel[+x.dataset.i]=x.value||null;render();}));
+    const hechas=sel.filter(x=>x).length;
+    const mal=sel.filter((s,i)=>s&&D[i].r[s][0]==='mal').length, bien=sel.filter((s,i)=>s&&D[i].r[s][0]==='bien').length;
+    const esc=sel.filter(s=>s==='esc').length;
+    $('#g11b-out').innerHTML='<span class="big">'+hechas+' de '+D.length+' decididas · '+bien+' bien · '+mal+' con daño</span>'+
+      (mal?'<span class="warn">'+mal+' decisiones dejaron a alguien sin servicio, con un plan que no paga o con un recurso perdido.</span>':'')+
+      '<span>'+esc+' diferencias pasaron por una persona.'+(esc>4?' Escalarlo todo es seguro, pero no escala: con cientos de diferencias, el equipo no da abasto.':'')+'</span>'+
+      (hechas===D.length&&!mal?'<span class="ok">Ninguna decisión hizo daño. Las reglas automáticas resuelven lo seguro y dejan lo dudoso a una persona.</span>':'');
+  }
+  $('#g11b-reglas').addEventListener('click',()=>{sel=D.map(d=>d.regla);render();});
+  $('#g11b-todo-olt').addEventListener('click',()=>{sel=D.map(()=>'olt');render();});
+  $('#g11b-rei').addEventListener('click',()=>{sel=D.map(()=>null);render();});
+  render();
+})();
+</script>
+</body>
+</html>

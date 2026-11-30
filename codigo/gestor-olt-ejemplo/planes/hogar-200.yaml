@@ -1,0 +1,15 @@
+# Plan «Hogar 200» de Fibra Ejemplo, escrito una sola vez en el idioma del gestor.
+# El driver de cada marca lo traduce al perfil que ya existe en la OLT.
+nombre: hogar-200
+version: 1
+comercial: "Hogar 200"
+bajada_mbps: 200
+subida_mbps: 100
+servicios:
+  - tipo: internet
+    vlan: 100
+marcas:
+  A:
+    perfil: hogar-200
+  B:
+    perfil: hogar-200

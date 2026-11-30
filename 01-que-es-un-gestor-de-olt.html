@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Qué es un gestor de OLT · Gestores de OLT: el software que administra la red de fibra · Gestores de OLT: el software que administra la red de fibra</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se diseña y se construye el software que administra muchas OLT de varias marcas: la arquitectura, las formas de hablar con cada equipo (consola, SNMP, NETCONF/YANG y APIs), los traductores por marca, el modelo de datos, el autodescubrimiento de ONT, las plantillas de planes, las tareas idempotentes, la reconciliación, la API hacia los demás sistemas, la seguridad, la escala y las pruebas, con Python.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="que-es-un-gestor-de-olt">
+<header class="topbar"><a class="brand" href="index.html"><b>Gestores</b> de OLT</a><span class="eyebrow">Curso visual e interactivo · Telco</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 01 DE 16</span><h1>Qué hace un gestor de OLT y qué no</h1><p class="lede">Un operador con OLT de dos marcas termina con un técnico que se sabe los comandos de cada una y altas que dependen de quién está de turno. Este capítulo dibuja el programa que pone todas esas OLT detrás de una sola pantalla y una sola API, y marca dónde termina su trabajo.</p></header>
+<section><div class="prose"><p>Un jueves a las once de la mañana, Jorge, técnico de campo de Fibra Ejemplo, termina de instalar la fibra en una casa nueva de Las Acacias. Conecta la ONT, la luz verde parpadea y llama a la central: «Ya está enchufada, ¿me la autorizan?». En la central, la persona que sabe los comandos de la <code>OLT-NORTE-1</code> está en otra llamada. Cuando por fin se conecta, busca la ONT nueva, copia el número de serie a mano, elige el perfil del plan de memoria y escribe tres comandos. Jorge espera veinticinco minutos en la sala del cliente, con el café ya frío.</p><p>La misma tarde, en otra casa, la OLT es la <code>OLT-NORTE-3</code>, de otra marca. Los comandos son otros, la forma de escribir el puerto es otra y el único que los domina está de vacaciones. La instalación queda «pendiente de activación» hasta el lunes.</p><p>Nada de esto es un problema de fibra. La luz llega, la ONT está bien y el plan está vendido. Es un problema de <b>software</b>: no hay un programa que sepa hablar con las dos marcas, que encuentre solo la ONT nueva, que sepa qué plan compró el cliente y que deje constancia de lo que hizo. Ese programa se llama <b>gestor de OLT</b> (<i>OLT manager</i>), y este curso enseña a diseñarlo y construirlo.</p><p>En Fibra Ejemplo, el encargo le cae a un equipo pequeño: <b>Valentina</b>, la líder técnica del gestor; <b>Tomás</b>, el desarrollador que se va a pelear con la marca B, e <b>Irene</b>, de seguridad, que desde el primer día pregunta quién va a poder tocar qué. Los vas a acompañar los dieciséis capítulos, desde la primera conexión por SSH hasta el gestor en producción.</p></div><figure class="fig fig-arquitectura" id="01-diagrama-1"><div class="lienzo"><svg viewBox="0 0 980 470" style="min-width:780px" role="img" aria-label="Dónde estamos: a la izquierda, la red de acceso con la OLT-NORTE-1 de la marca A y la OLT-NORTE-3 de la marca B, unidas por fibra a las ONT de las casas; en el centro, resaltado, el gestor de OLT con una API hacia arriba y un driver por marca hacia abajo; a la derecha, los sistemas del negocio y de operación: BSS, OSS con su orquestador, NMS y ACS. El ACS habla directo con las ONT y el BNG con RADIUS maneja la sesión del cliente, fuera del gestor.">
+  <style>.g11-s{font-size:12px}</style>
+  <defs><symbol id="g11i-factura" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l3 3v15H6z"/><path d="M9 9h6M9 13h6M9 17h4"/></g></symbol><symbol id="g11i-llave" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M21 12v2"/></g></symbol><symbol id="g11i-monitor" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></g></symbol><symbol id="g11i-olt" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="1.5"/><path d="M6 10h3M6 14h3M12 10h.01M15 10h.01M18 10h.01M12 14h.01M15 14h.01M18 14h.01"/></g></symbol><symbol id="g11i-ont" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="10" rx="1.6"/><path d="M8 12h.01M11 12h.01M14 12h.01"/><path d="M12 18v3.5"/><circle cx="12" cy="4.5" r="1.6"/></g></symbol><symbol id="g11i-router-core" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M8 12h8M14 10l2 2-2 2M12 8v8M10 14l2 2 2-2"/></g></symbol><symbol id="g11i-servidor" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/><path d="M8 6.5h.01M8 17.5h.01M12 6.5h5M12 17.5h5"/></g></symbol><symbol id="g11i-splitter" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h7M9 12l12-7M9 12h12M9 12l12 7"/><circle cx="9" cy="12" r="1.6"/></g></symbol>
+    <marker id="g11-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--muted)"/></marker>
+    <marker id="g11-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+  </defs>
+
+  
+  <rect x="10" y="10" width="330" height="450" rx="14" class="d-oper" style="fill-opacity:.35"/>
+  <text x="28" y="36" class="t t-xs t-b k-oper">RED DE ACCESO</text>
+  <rect x="352" y="10" width="270" height="450" rx="14" class="caja"/>
+  <text x="370" y="36" class="t t-xs t-b">ESTE CURSO</text>
+  <rect x="634" y="10" width="336" height="450" rx="14" class="d-sis" style="fill-opacity:.35"/>
+  <text x="652" y="36" class="t t-xs t-b k-sis">SISTEMAS DEL OPERADOR</text>
+
+  
+  <rect x="30" y="70" width="150" height="62" rx="10" class="caja"/>
+  <use href="#g11i-olt" x="38" y="84" width="34" height="34" class="ico"/>
+  <text x="78" y="96" class="t t-b">OLT-NORTE-1</text><text x="78" y="116" class="t g11-s t-m">marca A · A-5.2</text>
+  <rect x="30" y="250" width="150" height="62" rx="10" class="caja"/>
+  <use href="#g11i-olt" x="38" y="264" width="34" height="34" class="ico"/>
+  <text x="78" y="276" class="t t-b">OLT-NORTE-3</text><text x="78" y="296" class="t g11-s t-m">marca B · B-21.4</text>
+
+  
+  <path d="M180 101 H230" class="ln s-fis" style="stroke-width:3"/>
+  <use href="#g11i-splitter" x="226" y="86" width="30" height="30" class="ico"/>
+  <path d="M256 92 L284 76 M256 101 H284 M256 110 L284 126" class="ln s-fis" style="stroke-width:3"/>
+  <use href="#g11i-ont" x="284" y="62" width="26" height="26" class="ico"/>
+  <use href="#g11i-ont" x="284" y="89" width="26" height="26" class="ico"/>
+  <use href="#g11i-ont" x="284" y="114" width="26" height="26" class="ico"/>
+  <text x="30" y="156" class="t g11-s t-m">Las Acacias · puerto 0/5/3</text>
+  <path d="M180 281 H230" class="ln s-fis" style="stroke-width:3"/>
+  <use href="#g11i-splitter" x="226" y="266" width="30" height="30" class="ico"/>
+  <path d="M256 272 L284 256 M256 281 H284 M256 290 L284 306" class="ln s-fis" style="stroke-width:3"/>
+  <use href="#g11i-ont" x="284" y="242" width="26" height="26" class="ico"/>
+  <use href="#g11i-ont" x="284" y="269" width="26" height="26" class="ico"/>
+  <use href="#g11i-ont" x="284" y="294" width="26" height="26" class="ico"/>
+
+  
+  <g class="apagado">
+    <rect x="30" y="370" width="150" height="56" rx="10" class="caja"/>
+    <use href="#g11i-router-core" x="38" y="381" width="32" height="32" class="ico"/>
+    <text x="78" y="395" class="t t-b">BNG</text><text x="78" y="413" class="t g11-s t-m">sesión del cliente</text>
+  </g>
+
+  
+  <rect x="372" y="120" width="230" height="230" rx="14" class="c-apl"/>
+  <text x="487" y="146" text-anchor="middle" class="t t-b">Gestor de OLT</text>
+  <rect x="392" y="160" width="190" height="34" rx="8" class="caja"/><text x="487" y="182" text-anchor="middle" class="t">API</text>
+  <rect x="392" y="204" width="190" height="34" rx="8" class="caja"/><text x="487" y="226" text-anchor="middle" class="t">inventario · cola · colector</text>
+  <rect x="392" y="248" width="88" height="34" rx="8" class="caja"/><text x="436" y="270" text-anchor="middle" class="t">driver A</text>
+  <rect x="494" y="248" width="88" height="34" rx="8" class="caja"/><text x="538" y="270" text-anchor="middle" class="t">driver B</text>
+  <text x="487" y="312" text-anchor="middle" class="t g11-s">consola · SNMP · NETCONF · REST</text>
+  <text x="487" y="332" text-anchor="middle" class="t g11-s">una sola puerta hacia arriba</text>
+
+  
+  <path d="M392 265 C 300 265, 260 140, 182 112" class="ln s-apl" style="stroke-width:2.4;fill:none" marker-end="url(#g11-fl-apl)"/>
+  <path d="M480 282 C 420 300, 300 300, 182 290" class="ln s-apl" style="stroke-width:2.4;fill:none" marker-end="url(#g11-fl-apl)"/>
+  <path d="M538 282 C 538 330, 300 330, 182 300" class="ln s-apl ln-d" style="stroke-width:1.6;fill:none"/>
+
+  
+  <rect x="654" y="60" width="140" height="52" rx="10" class="caja"/><use href="#g11i-factura" x="662" y="70" width="30" height="30" class="ico"/><text x="700" y="84" class="t t-b">BSS</text><text x="700" y="102" class="t g11-s t-m">vende y factura</text>
+  <rect x="654" y="140" width="300" height="52" rx="10" class="caja"/><use href="#g11i-monitor" x="662" y="150" width="30" height="30" class="ico"/><text x="700" y="164" class="t t-b">OSS y orquestador</text><text x="700" y="182" class="t g11-s t-m">reparte cada orden entre los sistemas</text>
+  <rect x="654" y="230" width="140" height="52" rx="10" class="caja"/><use href="#g11i-monitor" x="662" y="240" width="30" height="30" class="ico"/><text x="700" y="254" class="t t-b">NMS</text><text x="700" y="272" class="t g11-s t-m">vigila la red</text>
+  <rect x="814" y="230" width="140" height="52" rx="10" class="caja"/><use href="#g11i-servidor" x="822" y="240" width="30" height="30" class="ico"/><text x="860" y="254" class="t t-b">ACS</text><text x="860" y="272" class="t g11-s t-m">equipo de la casa</text>
+  <g class="apagado">
+    <rect x="814" y="60" width="140" height="52" rx="10" class="caja"/><use href="#g11i-llave" x="822" y="70" width="30" height="30" class="ico"/><text x="860" y="84" class="t t-b">RADIUS</text><text x="860" y="102" class="t g11-s t-m">quién navega</text>
+  </g>
+  <path d="M724 112 V138" class="ln" style="stroke-width:1.6" marker-end="url(#g11-fl)"/>
+
+  
+  <path d="M654 170 H604" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g11-fl-apl)"/>
+  <text x="630" y="158" text-anchor="middle" class="t g11-s k-apl">pide</text>
+  <path d="M604 250 H652" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g11-fl-apl)"/>
+  <text x="628" y="272" text-anchor="middle" class="t g11-s k-apl">alarmas</text>
+  
+
+  
+  <path d="M884 282 V430 H310 V322" class="ln ln-d" style="stroke-width:1.6;fill:none" marker-end="url(#g11-fl)"/>
+  <text x="600" y="422" text-anchor="middle" class="t g11-s t-m">el ACS configura la ONT por TR-069, sin pasar por el gestor</text>
+  <path d="M884 112 V124 H960 V398 H182" class="ln ln-d apagado" style="stroke-width:1.6;fill:none" marker-end="url(#g11-fl)"/>
+  <text x="600" y="392" text-anchor="middle" class="t g11-s t-m">RADIUS y el BNG: la sesión y la velocidad</text>
+</svg></div><figcaption><b>Dónde estamos.</b> Tres franjas. A la derecha, los sistemas del negocio (BSS, OSS y orquestador) y los de operación (NMS y ACS), que piden o reciben datos. En el medio, el gestor de OLT, la pieza resaltada de este curso: una sola API hacia arriba y un traductor por marca hacia abajo. A la izquierda, la red de acceso: las OLT de las marcas A y B en la central y, al otro lado de la fibra, las ONT de las casas. Las flechas grises son lo que el gestor no hace: el ACS configura el equipo de la casa por su cuenta y el BNG maneja la sesión del cliente.</figcaption></figure></section>
+<section><h2>La OLT en una línea</h2><div class="prose"><p>La <b>OLT</b> (<i>Optical Line Terminal</i>, terminal de línea óptica) es el equipo de la central que enciende la fibra de cientos de casas. Tiene <b>tarjetas</b> (<i>line cards</i>) con varios <b>puertos PON</b> (<i>Passive Optical Network</i>, red óptica pasiva): cada puerto manda luz por una fibra que se divide con <b>splitters</b> (divisores ópticos) hasta llegar a decenas de casas. En cada casa, una <b>ONT</b> (<i>Optical Network Terminal</i>, terminal de red óptica) convierte la luz en Internet, voz y televisión. La tecnología que usan Fibra Ejemplo y casi todos los operadores de la región es <b>GPON</b> (<i>Gigabit-capable PON</i>, PON con capacidad de gigabits), la norma UIT-T G.984.</p><p>En Las Acacias, la OLT es la <code>OLT-NORTE-1</code>. Su tarjeta 5 lleva los 8 puertos del barrio, con 64 casas posibles por puerto. Elena Paredes, la primera clienta del barrio, es la ONT 1 del puerto 3 de esa tarjeta: en la notación de la OLT, <code>0/5/3/1</code> (marco 0, ranura 5, puerto 3, ONT 1). Carmen Díaz es la ONT 5 del mismo puerto, <code>0/5/3/5</code>.</p><p>Lo que importa para este curso es cómo se le habla. Cada OLT trae su propia <b>CLI</b> (<i>Command Line Interface</i>, interfaz de línea de comandos): una consola donde se escriben órdenes de texto. Y cada marca inventó la suya. Así se autoriza una ONT nueva en cada una de las dos marcas inventadas de Fibra Ejemplo:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln"># Marca A (OLT-NORTE-1)</span>
+<span class="ln">ont add 0/5/3 9 sn EJMP0003A0F1 profile hogar-500</span>
+<span class="ln"></span>
+<span class="ln"># Marca B (OLT-NORTE-3)</span>
+<span class="ln">onu set 1/1/3:6 serial EJMP0003B001 service-profile hogar-500</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Una dice <code>ont</code>, la otra <code>onu</code>; una separa la ONT con un espacio, la otra con dos puntos; una dice <code>profile</code>, la otra <code>service-profile</code>. Multiplica esas diferencias por cada operación (listar, borrar, cambiar plan, leer potencia) y por cada versión de firmware, y tienes el problema que resuelve el gestor. La OLT por dentro, sus perfiles y cómo transporta el tráfico están en el curso <a href="https://aaramirez.github.io/olt/temario.html" target="_blank" rel="noopener">OLT: la cabecera de la red de fibra</a>; aquí la tratamos como una caja que obedece comandos y devuelve texto o datos.</p></div></section>
+<section><h2>La analogía del control remoto universal</h2><div class="analogia"><b>Imagínalo así</b><p>Piensa en una casa con un televisor de una marca, un equipo de sonido de otra y un decodificador de una tercera. Cada uno trae su control, con botones distintos para lo mismo. Un <b>control remoto universal</b> pone un solo juego de botones («subir volumen», «canal 5», «apagar») y por dentro sabe qué señal infrarroja entiende cada aparato. Cuando compras un televisor nuevo, no cambias tu manera de usar el control: le enseñas el código de la marca nueva.</p></div><div class="prose"><p>Un gestor de OLT es ese control. Hacia arriba ofrece un solo juego de botones: «autorizar esta ONT con este plan», «dame la potencia de este puerto», «cambia el plan de esta casa». Hacia abajo tiene un <b>traductor por marca</b> (en el curso lo llamamos <b><i>driver</b></i>, el nombre que se usa en el trabajo) que convierte cada botón en los comandos exactos de la marca A o de la marca B. Cuando el operador compra OLT de una tercera marca, el resto del gestor no cambia: se escribe un <i>driver</i> nuevo.</p><p>La analogía tiene un límite que conviene ver desde ya. Un control remoto manda la señal y no se entera de si el televisor la obedeció. Un gestor sí tiene que enterarse: lee después de escribir, guarda lo que debería haber en cada OLT y lo compara con lo que hay. Esa parte, que el control remoto no tiene, es la mitad del curso.</p></div><figure class="fig fig-esquema" id="01-diagrama-2"><div class="lienzo"><svg viewBox="0 0 940 470" style="min-width:740px" role="img" aria-label="El control remoto universal de las OLT: arriba, cuatro botones comunes (autorizar, cambiar plan, leer potencias, borrar); en el medio, el gestor con un driver para la marca A y otro para la marca B; abajo, las dos OLT con el comando que recibe cada una para el botón autorizar. Una flecha de vuelta muestra la lectura que confirma el cambio.">
+  <style>.g12-s{font-size:12px}</style>
+  <defs><symbol id="g12i-olt" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="1.5"/><path d="M6 10h3M6 14h3M12 10h.01M15 10h.01M18 10h.01M12 14h.01M15 14h.01M18 14h.01"/></g></symbol>
+    <marker id="g12-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="g12-fl-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker>
+  </defs>
+
+  <text x="470" y="28" text-anchor="middle" class="t t-xs t-b t-m">LOS BOTONES COMUNES: LO QUE VE EL RESTO DEL OPERADOR</text>
+  <g>
+    <rect x="80" y="42" width="170" height="44" rx="22" class="c-apl"/><text x="165" y="69" text-anchor="middle" class="t t-b">autorizar</text>
+    <rect x="280" y="42" width="170" height="44" rx="22" class="caja"/><text x="365" y="69" text-anchor="middle" class="t">cambiar plan</text>
+    <rect x="480" y="42" width="170" height="44" rx="22" class="caja"/><text x="565" y="69" text-anchor="middle" class="t">leer potencias</text>
+    <rect x="680" y="42" width="170" height="44" rx="22" class="caja"/><text x="765" y="69" text-anchor="middle" class="t">borrar</text>
+  </g>
+
+  <rect x="60" y="120" width="820" height="150" rx="14" class="caja"/>
+  <text x="80" y="146" class="t t-b">Gestor de OLT</text>
+  <text x="80" y="166" class="t g12-s t-m">un solo pedido: «autoriza esta serie en este puerto, con el plan Hogar 500»</text>
+  <rect x="100" y="186" width="320" height="64" rx="10" class="c-apl"/>
+  <text x="260" y="212" text-anchor="middle" class="t t-b">driver de la marca A</text>
+  <text x="260" y="234" text-anchor="middle" class="t g12-s">sabe la sintaxis de A-5.2 y A-5.3</text>
+  <rect x="520" y="186" width="320" height="64" rx="10" class="c-apl"/>
+  <text x="680" y="212" text-anchor="middle" class="t t-b">driver de la marca B</text>
+  <text x="680" y="234" text-anchor="middle" class="t g12-s">sabe la sintaxis de B-21.4</text>
+  <path d="M165 88 V118" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g12-fl-apl)"/>
+
+  
+  <path d="M220 252 V330" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g12-fl-apl)"/>
+  <path d="M640 252 V330" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g12-fl-apl)"/>
+  <path d="M320 330 V254" class="ln s-red ln-d" style="stroke-width:2" marker-end="url(#g12-fl-red)"/>
+  <path d="M760 330 V254" class="ln s-red ln-d" style="stroke-width:2" marker-end="url(#g12-fl-red)"/>
+  <text x="330" y="300" class="t g12-s k-red">lee y confirma</text>
+  <text x="770" y="300" class="t g12-s k-red">lee y confirma</text>
+
+  <rect x="60" y="334" width="390" height="120" rx="12" class="d-oper" style="fill-opacity:.4"/>
+  <use href="#g12i-olt" x="76" y="348" width="34" height="34" class="ico"/>
+  <text x="118" y="362" class="t t-b">OLT-NORTE-1 · marca A</text>
+  <text x="118" y="380" class="t g12-s t-m">prompt OLT-NORTE-1#</text>
+  <rect x="76" y="392" width="358" height="50" rx="6" class="caja"/>
+  <text x="88" y="412" class="t t-mono g12-s">ont add 0/5/3 9</text><text x="88" y="430" class="t t-mono g12-s">  sn EJMP0003A0F1 profile hogar-500</text>
+
+  <rect x="490" y="334" width="390" height="120" rx="12" class="d-oper" style="fill-opacity:.4"/>
+  <use href="#g12i-olt" x="506" y="348" width="34" height="34" class="ico"/>
+  <text x="548" y="362" class="t t-b">OLT-NORTE-3 · marca B</text>
+  <text x="548" y="380" class="t g12-s t-m">prompt OLT-NORTE-3$</text>
+  <rect x="506" y="392" width="358" height="50" rx="6" class="caja"/>
+  <text x="518" y="412" class="t t-mono g12-s">onu set 1/1/3:6 serial EJMP0003B001</text><text x="518" y="430" class="t t-mono g12-s">  service-profile hogar-500</text>
+</svg></div><figcaption><b>El control remoto universal de las OLT.</b> Arriba, los botones comunes que ve cualquier sistema o persona: autorizar, cambiar plan, leer potencias, borrar. En el medio, el gestor con un <i>driver</i> por marca. Abajo, las dos OLT de Fibra Ejemplo con el comando que recibe cada una para el mismo botón «autorizar»: <code>ont add 0/5/3 9 sn …</code> en la marca A y <code>onu set 1/1/3:6 serial …</code> en la marca B. La flecha de vuelta, que un control de televisor no tiene, es la lectura que confirma que el cambio quedó hecho.</figcaption></figure></section>
+<section><h2>Lo que hace un gestor</h2><div class="prose"><p>Un gestor de OLT, de los que se compran o de los que se construyen, hace seis trabajos. Este curso los construye uno por uno.</p><div class="tbl"><table><thead><tr><th>Trabajo</th><th>Qué es</th><th>Ejemplo en Las Acacias</th><th>Capítulos</th></tr></thead><tbody><tr><td><b>Inventario</b> (<i>inventory</i>)</td><td>Saber qué OLT, tarjetas, puertos y ONT hay, y qué debería estar configurado en cada una</td><td>«En <code>0/5/3</code> deberían estar 26 ONT, la 5 es de Carmen con Hogar 500 + Voz»</td><td>7 y 11</td></tr><tr><td><b>Descubrimiento y alta</b></td><td>Encontrar la ONT recién conectada, emparejarla con su orden de instalación y autorizarla</td><td>La ONT que conectó Jorge aparece sin configurar en <code>0/5/3</code> y coincide con una orden</td><td>8</td></tr><tr><td><b>Planes</b></td><td>Traducir «Hogar 500» a los perfiles de cada marca y firmware</td><td>La misma plantilla genera los comandos de la marca A y de la marca B</td><td>9</td></tr><tr><td><b>Potencias y estados</b></td><td>Leer cuánta luz recibe cada ONT y si está en línea</td><td>Carmen recibe −21,4 dBm; dentro del rango −8 a −27 dBm de la clase B+</td><td>4 y 14</td></tr><tr><td><b>Alarmas</b></td><td>Escuchar lo que la OLT avisa: ONT caída, ONT nueva, potencia fuera de rango</td><td>La OLT avisa a las 4:40 que una ONT de <code>0/5/3</code> perdió la luz</td><td>4 y 14</td></tr><tr><td><b>API</b> (<i>Application Programming Interface</i>, interfaz de programación de aplicaciones)</td><td>La puerta por la que otros programas le piden trabajo</td><td>El OSS pide «alta de la orden <code>OS-77120</code>» y recibe un número de seguimiento</td><td>12</td></tr></tbody></table></div><p>Debajo de los seis está el mismo músculo: <b>hablar con cada OLT por la puerta que tenga</b>. Algunas solo ofrecen la consola por <b>SSH</b> (<i>Secure Shell</i>, intérprete seguro), un canal cifrado para escribir comandos a distancia (capítulo 3). Casi todas responden por <b>SNMP</b> (<i>Simple Network Management Protocol</i>, protocolo simple de gestión de red) para leer estados y potencias (capítulo 4). Las más nuevas aceptan <b>NETCONF</b> (<i>Network Configuration Protocol</i>, protocolo de configuración de red) o una API REST (capítulo 5). El gestor esconde esas puertas detrás de sus <i>drivers</i> (capítulo 6).</p></div></section>
+<section><h2>Lo que no hace</h2><div class="prose"><p>Un gestor de OLT crece mal cuando empieza a hacer el trabajo de otros. Cada sistema del operador tiene un dueño, y el gestor tiene que saber dónde termina el suyo.</p><ul><li><b>No monitorea toda la red.</b> El <b>NMS</b> (<i>Network Management System</i>, sistema de gestión de red) vigila routers, enlaces, energía y servidores, unas 250 piezas en Fibra Ejemplo. El gestor ve las OLT y lo que ellas ven, y le pasa sus alarmas al NMS. El monitoreo a fondo está en el curso <a href="https://aaramirez.github.io/nms/temario.html" target="_blank" rel="noopener">NMS: la gestión de red</a>.</li><li><b>No vende ni factura.</b> El <b>BSS</b> (<i>Business Support Systems</i>, sistemas de soporte del negocio) tiene el catálogo, los contratos y las facturas. Para el gestor, «Hogar 500» es una plantilla técnica, no un precio. Está en <a href="https://aaramirez.github.io/bss/temario.html" target="_blank" rel="noopener">BSS: los sistemas del negocio del operador</a>.</li><li><b>No orquesta el servicio de punta a punta.</b> El <b>OSS</b> (<i>Operations Support Systems</i>, sistemas de soporte de la operación) y su <b>orquestador</b> (<i>orchestrator</i>), el programa que reparte una orden entre todos los sistemas que la tocan, deciden que un alta es «primero la OLT, después el ACS y RADIUS, al final la verificación». El gestor hace la primera parte y avisa. Está en <a href="https://aaramirez.github.io/oss/temario.html" target="_blank" rel="noopener">OSS: los sistemas que operan la red</a>.</li><li><b>No configura el Wi-Fi de la casa.</b> Eso lo hace el <b>ACS</b> (<i>Auto Configuration Server</i>, servidor de autoconfiguración) con <b>TR-069</b>, la norma del Broadband Forum para gestionar el equipo del cliente. Está en <a href="https://aaramirez.github.io/gestion-remota-de-equipos/temario.html" target="_blank" rel="noopener">Gestión remota de equipos</a>.</li><li><b>No abre, corta ni cambia la sesión del cliente.</b> Eso lo hace el <b>BNG</b> (<i>Broadband Network Gateway</i>, pasarela de red de banda ancha), el equipo que da la dirección IP y aplica la velocidad del plan, junto con <b>RADIUS</b> (<i>Remote Authentication Dial-In User Service</i>, servicio de autenticación remota de usuarios), el servidor que dice quién puede navegar y con qué plan. El corte por falta de pago, casi siempre, se hace ahí. Están en <a href="https://aaramirez.github.io/bng/temario.html" target="_blank" rel="noopener">BNG: la puerta de banda ancha</a>, y el software que los automatiza, en <a href="https://aaramirez.github.io/automatizacion-del-bng/temario.html" target="_blank" rel="noopener">Automatizar el BNG</a>.</li></ul><p>Míralo en una sola alta. Cuando Carmen contrató Hogar 500 + Voz, su pedido pasó por cinco sistemas, y el gestor de OLT hizo uno de los pasos.</p></div><figure class="fig fig-flujo" id="01-diagrama-3"><div class="lienzo"><svg viewBox="0 0 1080 560" style="min-width:760px" role="img" aria-label="Flujo de un alta entre cinco sistemas: el BSS entrega el pedido al orquestador; el orquestador pide al gestor de OLT el alta de la ONT EJMP0002D214 en 0/5/3 con el plan Hogar 500 más Voz y recibe un número de seguimiento; el gestor manda los comandos a la OLT-NORTE-1, la OLT confirma y el gestor lee para verificar; el gestor avisa al orquestador que la ONT está en línea; después el orquestador sigue con el ACS y con RADIUS y el BNG. La parte del gestor está resaltada.">
+  <style>.g13-s{font-size:12px}</style>
+  <defs><symbol id="g13i-factura" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l3 3v15H6z"/><path d="M9 9h6M9 13h6M9 17h4"/></g></symbol><symbol id="g13i-llave" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M21 12v2"/></g></symbol><symbol id="g13i-monitor" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></g></symbol><symbol id="g13i-olt" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="1.5"/><path d="M6 10h3M6 14h3M12 10h.01M15 10h.01M18 10h.01M12 14h.01M15 14h.01M18 14h.01"/></g></symbol><symbol id="g13i-servidor" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="7" rx="1.5"/><rect x="4" y="14" width="16" height="7" rx="1.5"/><path d="M8 6.5h.01M8 17.5h.01M12 6.5h5M12 17.5h5"/></g></symbol>
+    <marker id="g13-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="g13-fl-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker>
+    <marker id="g13-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--muted)"/></marker>
+  </defs>
+
+  
+  <rect x="150" y="150" width="770" height="250" rx="10" class="c-apl" style="fill-opacity:.25"/>
+
+  
+  <rect x="14" y="14" width="112" height="56" rx="10" class="caja"/><use href="#g13i-factura" x="22" y="27" width="28" height="28" class="ico"/><text x="56" y="47" class="t t-b">BSS</text>
+  <rect x="152" y="14" width="136" height="56" rx="10" class="caja"/><use href="#g13i-monitor" x="160" y="27" width="28" height="28" class="ico"/><text x="194" y="40" class="t t-b">Orquestador</text><text x="194" y="58" class="t g13-s t-m">del OSS</text>
+  <rect x="312" y="14" width="136" height="56" rx="10" class="c-apl"/><use href="#g13i-servidor" x="320" y="27" width="28" height="28" class="ico"/><text x="354" y="40" class="t t-b">Gestor</text><text x="354" y="58" class="t g13-s">de OLT</text>
+  <rect x="472" y="14" width="136" height="56" rx="10" class="caja"/><use href="#g13i-olt" x="480" y="27" width="28" height="28" class="ico"/><text x="514" y="40" class="t t-b">OLT</text><text x="514" y="58" class="t g13-s t-m">NORTE-1</text>
+  <rect x="632" y="14" width="120" height="56" rx="10" class="caja"/><use href="#g13i-servidor" x="640" y="27" width="28" height="28" class="ico"/><text x="674" y="47" class="t t-b">ACS</text>
+  <rect x="776" y="14" width="140" height="56" rx="10" class="caja"/><use href="#g13i-llave" x="784" y="27" width="28" height="28" class="ico"/><text x="818" y="40" class="t t-b">RADIUS</text><text x="818" y="58" class="t g13-s t-m">y BNG</text>
+  <line x1="70" y1="70" x2="70" y2="530" class="vida"/>
+  <line x1="220" y1="70" x2="220" y2="530" class="vida"/>
+  <line x1="380" y1="70" x2="380" y2="530" class="vida"/>
+  <line x1="540" y1="70" x2="540" y2="530" class="vida"/>
+  <line x1="692" y1="70" x2="692" y2="530" class="vida"/>
+  <line x1="846" y1="70" x2="846" y2="530" class="vida"/>
+
+  
+  <line x1="70" y1="112" x2="218" y2="112" class="ln s-apl" style="stroke-width:2" marker-end="url(#g13-fl-apl)"/>
+  <text x="78" y="104" class="t g13-s">① pedido PC-48213</text>
+  
+  <line x1="220" y1="172" x2="378" y2="172" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g13-fl-apl)"/>
+  <text x="228" y="164" class="t g13-s">② alta OS-77120</text>
+  <text x="228" y="190" class="t g13-s t-m t-mono">EJMP0002D214 · 0/5/3</text>
+  
+  <line x1="380" y1="216" x2="222" y2="216" class="ln s-apl ln-d" style="stroke-width:2" marker-end="url(#g13-fl-apl)"/>
+  <text x="300" y="232" text-anchor="middle" class="t g13-s">③ «recibido, n.º 4417»</text>
+  
+  <line x1="380" y1="262" x2="538" y2="262" class="ln s-red" style="stroke-width:2.4" marker-end="url(#g13-fl-red)"/>
+  <text x="388" y="254" class="t g13-s k-red">④ ont add 0/5/3 5 …</text>
+  
+  <line x1="540" y1="296" x2="382" y2="296" class="ln s-red" style="stroke-width:2" marker-end="url(#g13-fl-red)"/>
+  <text x="460" y="312" text-anchor="middle" class="t g13-s k-red">⑤ «hecho», prompt</text>
+  
+  <path d="M380 336 H538 M540 352 H382" class="ln s-red ln-d" style="stroke-width:2" marker-end="url(#g13-fl-red)"/>
+  <text x="460" y="372" text-anchor="middle" class="t g13-s k-red">⑥ lee: en línea, −21,4 dBm</text>
+  
+  <line x1="380" y1="390" x2="222" y2="390" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g13-fl-apl)"/>
+  <text x="300" y="384" text-anchor="middle" class="t g13-s">⑦ «4417: en línea»</text>
+  
+  <line x1="220" y1="446" x2="690" y2="446" class="ln" style="stroke-width:2" marker-end="url(#g13-fl)"/>
+  <text x="460" y="438" text-anchor="middle" class="t g13-s t-m">⑧ «configura el Wi-Fi y la voz de esta ONT»</text>
+  <line x1="220" y1="496" x2="844" y2="496" class="ln" style="stroke-width:2" marker-end="url(#g13-fl)"/>
+  <text x="520" y="488" text-anchor="middle" class="t g13-s t-m">⑨ «crea la cuenta con PLAN-500»</text>
+
+  
+  <g class="t t-xs t-b">
+    <path d="M950 96v40" class="ln" style="stroke-width:3"/><text x="960" y="112" class="t-m">NEGOCIO</text><text x="960" y="126" class="t-m">vende</text>
+    <path d="M950 156v236" class="ln s-apl" style="stroke-width:3"/><text x="960" y="250" class="k-apl">GESTOR</text><text x="960" y="264" class="t-m">acepta, traduce,</text><text x="960" y="278" class="t-m">escribe, verifica</text><text x="960" y="292" class="t-m">y avisa</text>
+    <path d="M950 424v90" class="ln" style="stroke-width:3"/><text x="960" y="466" class="t-m">LOS DEMÁS</text><text x="960" y="480" class="t-m">casa y sesión</text>
+  </g>
+</svg></div><figcaption><b>Un alta, cinco sistemas.</b> Participantes de izquierda a derecha: BSS, orquestador del OSS, gestor de OLT, la <code>OLT-NORTE-1</code>, el ACS y RADIUS con el BNG; el tiempo corre hacia abajo. ① El BSS entrega el pedido al orquestador. ② El orquestador le pide al gestor «alta de <code>EJMP0002D214</code> en <code>0/5/3</code>, plan Hogar 500 + Voz» y ③ recibe un número de seguimiento. ④ El gestor traduce y manda los comandos a la OLT; ⑤ la OLT confirma y ⑥ el gestor lee para verificar. ⑦ El gestor avisa al orquestador que la ONT está en línea. ⑧ y ⑨ El orquestador sigue con el ACS (Wi-Fi y voz de la casa) y con RADIUS (la cuenta y el plan de velocidad). A la derecha, la franja resaltada marca la parte que es del gestor.</figcaption></figure><div class="prose"><p>Pon a prueba la frontera. Algunas tareas son claras; otras, como «ver por qué Carmen no navega», tocan a varios sistemas y conviene saber cuál mira primero.</p></div><div class="lab" id="01-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>¿Quién lo hace?</h3></div><p class="hint">Elige una tarea de la lista y asígnala al sistema que le toca: gestor de OLT, NMS, BSS, OSS y orquestador, ACS o BNG y RADIUS. Cada respuesta explica por qué. Al terminar las quince, mira cuántas son del gestor y cuáles comparte con otro sistema.</p><style>
+[id="01-lab-1"] .q1a-tareas{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:6px;margin:8px 0}
+[id="01-lab-1"] .q1a-t{display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:500 .86rem/1.3 var(--f-body);cursor:pointer}
+[id="01-lab-1"] .q1a-t[aria-pressed="true"]{outline:3px solid var(--accent);outline-offset:1px}
+[id="01-lab-1"] .q1a-t .q1a-et{font:600 .72rem var(--f-display);color:var(--muted)}
+[id="01-lab-1"] .q1a-t.ok{border-color:var(--good);background:var(--good-soft)}
+[id="01-lab-1"] .q1a-t.ok .q1a-et{color:var(--good)}
+[id="01-lab-1"] .q1a-t.mal{border-color:var(--warm);background:var(--warm-soft)}
+[id="01-lab-1"] .q1a-t.mal .q1a-et{color:var(--warm)}
+[id="01-lab-1"] .q1a-sis{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr));gap:6px;margin:8px 0}
+[id="01-lab-1"] .q1a-sis button{padding:8px;border-radius:8px;font:600 .84rem var(--f-display)}
+[id="01-lab-1"] .q1a-sis button.gestor{border:2px solid var(--c-apl)}
+[id="01-lab-1"] .q1a-barras{display:grid;gap:4px;margin-top:8px}
+[id="01-lab-1"] .q1a-fila{display:grid;grid-template-columns:120px 1fr 28px;gap:8px;align-items:center;font:500 .8rem var(--f-display)}
+[id="01-lab-1"] .q1a-bar{height:12px;border-radius:6px;background:var(--paper);overflow:hidden}
+[id="01-lab-1"] .q1a-bar span{display:block;height:100%;background:var(--muted)}
+[id="01-lab-1"] .q1a-fila.gestor .q1a-bar span{background:var(--c-apl)}
+</style>
+<p class="hint" id="q1a-paso">1. Elige una tarea. 2. Elige el sistema que la hace.</p>
+<div class="q1a-tareas" id="q1a-tareas" role="group" aria-label="Tareas"></div>
+<div class="q1a-sis" id="q1a-sis" role="group" aria-label="Sistemas"></div>
+<div class="btns"><button type="button" id="q1a-todas">Mostrar todas las respuestas</button><button type="button" id="q1a-reset">Empezar de nuevo</button></div>
+<div class="readout texto" id="q1a-out" aria-live="polite"></div>
+<div class="q1a-barras" id="q1a-barras" aria-label="Tareas bien asignadas por sistema"></div></div><div class="ml"><b>En la práctica</b><p>En la vida real la frontera se borra por comodidad. El NMS «ya tiene SNMP con las OLT», así que alguien le agrega un botón para autorizar ONT. El gestor «ya sabe de clientes», así que alguien le pone un botón de corte. Un año después hay dos sistemas que configuran las OLT y nadie sabe cuál tiene la verdad. La regla que conviene escribir el primer día: <b>un solo sistema escribe en las OLT</b>, y los demás le piden.</p></div></section>
+<section><h2>Gestores del mercado, como ejemplos públicos</h2><div class="prose"><p>Antes de construir uno, conviene mirar lo que ya existe. Hay tres familias, y todas aparecen aquí solo como ejemplos públicos del mercado:</p><ul><li><b>Los sistemas de cada fabricante.</b> Cada marca grande de OLT vende o entrega su propio software de gestión: Huawei tiene iMaster NCE, Nokia tiene Altiplano, ZTE tiene NetNumen. Conocen a fondo su propia marca, incluidas funciones que nadie más maneja, pero casi nunca a la competencia.</li><li><b>Los gestores multimarca.</b> Programas que hablan con OLT de varios fabricantes y muestran todo con la misma pantalla. Un ejemplo conocido es <b>SmartOLT</b>, un servicio en la nube: el operador conecta sus OLT a la plataforma del proveedor y trabaja desde el navegador. Es un <b>SaaS</b> (<i>Software as a Service</i>, software como servicio): no se instala, se paga por uso. Hay otros comerciales y muchos desarrollos propios de operadores.</li><li><b>La OLT abierta.</b> <b>VOLTHA</b> (<i>Virtual OLT Hardware Abstraction</i>, abstracción virtual del hardware de la OLT), un proyecto de código abierto que hoy cuida LF Broadband, convierte la OLT en un equipo sencillo que maneja un software abierto en servidores comunes. Cambia la pregunta: ya no es «cómo le hablo a cada marca», sino «qué OLT soporta este software». El capítulo 5 lo mira de cerca.</li></ul><p>Todos hacen, con más o menos pulido, los seis trabajos de la tabla anterior. Lo que cambia es quién es dueño del código y del dato, cuántas marcas soportan y cuánto cuesta cada ONT gestionada.</p></div><div class="practica"><div class="practica-title"><span class="tag">En el navegador</span><h3>Lee la API de un gestor de OLT del mercado</h3></div><p>Vas a mirar la documentación pública de la API de un gestor multimarca y reconocer en ella los seis trabajos del capítulo. Solo se lee: no necesitas cuenta ni vas a llamar a ningún servicio.</p><ol class="steps"><li><span>Abre <a href="https://api.smartolt.com/" target="_blank" rel="noopener">api.smartolt.com</a>, la documentación pública de la API de SmartOLT, un ejemplo del mercado.</span></li><li><span>Recorre el índice de operaciones. Anota en una lista tres operaciones que sean de <b>inventario</b> (listar OLT, tarjetas o puertos), tres de <b>alta</b> (ONT sin configurar, autorizar) y dos de <b>potencias o estados</b>.</span></li><li><span>Busca una operación que <b>no</b> sea de la OLT, por ejemplo algo del Wi-Fi de la casa, y anota qué sistema del capítulo debería ser su dueño.</span></li><li><span>Abre después la documentación de <a href="https://docs.voltha.org/" target="_blank" rel="noopener">VOLTHA</a> y busca cómo se llama ahí la acción de autorizar una ONT.</span></li></ol><p><b>Qué observar:</b> las operaciones se agrupan casi igual que la tabla de los seis trabajos, aunque cada producto les ponga otro nombre. Fíjate en cómo identifica cada API a una ONT (número de serie, posición o un identificador propio) y en si las operaciones de alta devuelven el resultado al momento o un número para consultar después: las dos decisiones vuelven en los capítulos 7 y 12. La documentación de un producto comercial puede cambiar o pedir registro en el futuro; si pasa, usa la de VOLTHA.</p></div></section>
+<section><h2>Construir o comprar</h2><div class="prose"><p>Antes de escribir una línea de código, Valentina tuvo que defender la decisión frente al comité. Estos son los cinco criterios que usó, y que sirven para cualquier operador:</p><ol class="steps"><li><span><b>Marcas soportadas.</b> Un gestor comprado sirve si soporta todas tus marcas y modelos, incluidas las versiones de firmware que tienes en la red. Uno propio soporta lo que tu equipo sea capaz de escribir y probar.</span></li><li><span><b>Control del dato.</b> El inventario de ONT, las potencias y la historia de cada cambio son datos del operador. En un servicio en la nube viven en servidores ajenos; hay que preguntar cómo se exportan y qué pasa al terminar el contrato.</span></li><li><span><b>Costo por ONT.</b> Los servicios suelen cobrar por ONT gestionada y por mes. Con pocas ONT es barato; con cien mil, la cuenta mensual pesa. Construir tiene un costo fijo alto (el equipo) y un costo por ONT casi cero.</span></li><li><span><b>Dependencia del proveedor</b> (<i>vendor lock-in</i>, encierro con el proveedor). Si el proveedor sube el precio, cambia la API o deja de existir, ¿cuánto cuesta salir?</span></li><li><span><b>Equipo para mantenerlo.</b> Un gestor propio no se termina: cada firmware nuevo, cada marca nueva y cada falla de madrugada son trabajo. Sin al menos dos personas que lo conozcan, el gestor propio es otro «único que sabe los comandos».</span></li></ol></div><figure class="fig fig-comparacion" id="01-diagrama-4"><div class="lienzo"><svg viewBox="0 0 960 440" style="min-width:760px" role="img" aria-label="Comparación de tres caminos: sistema del fabricante, servicio multimarca en la nube y gestor propio, en cinco criterios. El fabricante gana en profundidad con su marca y en arranque, y pierde en multimarca y dependencia. El servicio multimarca gana en arranque y pierde en control del dato, costo por ONT a gran escala y dependencia. El gestor propio gana en control del dato y costo por ONT, y pierde en tiempo de arranque y necesidad de equipo.">
+<style>.g14-s{font-size:12px}</style>
+<rect x="206" y="14" width="238" height="44" rx="10" class="caja"/><text x="325.0" y="42" text-anchor="middle" class="t t-b">Sistema del fabricante</text>
+<rect x="456" y="14" width="238" height="44" rx="10" class="caja"/><text x="575.0" y="42" text-anchor="middle" class="t t-b">Servicio multimarca</text>
+<rect x="706" y="14" width="238" height="44" rx="10" class="c-apl"/><text x="825.0" y="42" text-anchor="middle" class="t t-b">Gestor propio</text>
+<line x1="14" y1="70" x2="946" y2="70" class="ln" style="stroke-width:1"/>
+<text x="20" y="106" class="t t-b">Marcas soportadas</text>
+<circle cx="224" cy="101" r="7" style="fill:var(--warm)"/><text x="240" y="106" class="t">solo la suya, a fondo</text>
+<circle cx="474" cy="101" r="7" style="fill:var(--good)"/><text x="490" y="106" class="t">varias, según su lista</text>
+<circle cx="724" cy="101" r="7" style="fill:var(--muted)"/><text x="740" y="106" class="t">las que escribas y pruebes</text>
+<line x1="14" y1="132" x2="946" y2="132" class="ln" style="stroke-width:1"/>
+<text x="20" y="168" class="t t-b">Control del dato</text>
+<circle cx="224" cy="163" r="7" style="fill:var(--good)"/><text x="240" y="168" class="t">en tu red</text>
+<circle cx="474" cy="163" r="7" style="fill:var(--warm)"/><text x="490" y="168" class="t">en servidores ajenos</text>
+<circle cx="724" cy="163" r="7" style="fill:var(--good)"/><text x="740" y="168" class="t">tuyo, en tu base</text>
+<line x1="14" y1="194" x2="946" y2="194" class="ln" style="stroke-width:1"/>
+<text x="20" y="230" class="t t-b">Costo por ONT</text>
+<circle cx="224" cy="225" r="7" style="fill:var(--muted)"/><text x="240" y="230" class="t">licencias por equipo</text>
+<circle cx="474" cy="225" r="7" style="fill:var(--warm)"/><text x="490" y="230" class="t">pago mensual por ONT</text>
+<circle cx="724" cy="225" r="7" style="fill:var(--good)"/><text x="740" y="230" class="t">casi cero; costo fijo alto</text>
+<line x1="14" y1="256" x2="946" y2="256" class="ln" style="stroke-width:1"/>
+<text x="20" y="292" class="t t-b">Dependencia</text>
+<circle cx="224" cy="287" r="7" style="fill:var(--warm)"/><text x="240" y="292" class="t">atado a la marca</text>
+<circle cx="474" cy="287" r="7" style="fill:var(--warm)"/><text x="490" y="292" class="t">atado al proveedor</text>
+<circle cx="724" cy="287" r="7" style="fill:var(--muted)"/><text x="740" y="292" class="t">atado a tu equipo</text>
+<line x1="14" y1="318" x2="946" y2="318" class="ln" style="stroke-width:1"/>
+<text x="20" y="354" class="t t-b">Arranque y equipo</text>
+<circle cx="224" cy="349" r="7" style="fill:var(--good)"/><text x="240" y="354" class="t">rápido, sin desarrollo</text>
+<circle cx="474" cy="349" r="7" style="fill:var(--good)"/><text x="490" y="354" class="t">en días, sin desarrollo</text>
+<circle cx="724" cy="349" r="7" style="fill:var(--warm)"/><text x="740" y="354" class="t">meses; 2 o más personas</text>
+<line x1="14" y1="380" x2="946" y2="380" class="ln" style="stroke-width:1"/>
+<circle cx="220" cy="410" r="7" style="fill:var(--good)"/><text x="234" y="415" class="t g14-s">ventaja</text><circle cx="330" cy="410" r="7" style="fill:var(--warm)"/><text x="344" y="415" class="t g14-s">desventaja</text><circle cx="450" cy="410" r="7" style="fill:var(--muted)"/><text x="464" y="415" class="t g14-s">depende del caso</text>
+</svg></div><figcaption><b>Construir, comprar un servicio o usar el sistema del fabricante.</b> Una tabla de tres columnas y cinco filas, una por criterio. El sistema del fabricante gana en profundidad con su marca y pierde en multimarca. El servicio multimarca gana en arranque rápido y pierde en control del dato y en costo cuando crece la red. El gestor propio gana en control y en costo por ONT a gran escala, y pierde en tiempo de arranque y en la necesidad de un equipo estable. Los puntos verdes y naranjas marcan la ventaja y la desventaja de cada camino.</figcaption></figure><div class="prose"><p>No hay una respuesta única: depende del tamaño de la red, del número de marcas y del equipo que se puede sostener. Mueve los números y mira cuándo conviene cada camino.</p></div><div class="lab" id="01-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Construir o comprar</h3></div><p class="hint">Mueve el número de OLT, de marcas, de ONT gestionadas y de personas en el equipo de desarrollo. Mira el costo acumulado de cada camino a tres años y en qué mes se cruzan las curvas. Los precios son supuestos del laboratorio, no los de ningún proveedor: cámbialos y mira cómo cambia la decisión.</p><style>
+[id="01-lab-2"] svg{width:100%;height:auto;display:block;background:var(--card);border-radius:8px;font-family:var(--f-display)}
+[id="01-lab-2"] .q1b-ej{stroke:var(--line);stroke-width:1}
+[id="01-lab-2"] .q1b-tx{fill:var(--muted);font-size:12px}
+[id="01-lab-2"] .q1b-l{fill:none;stroke-width:3}
+[id="01-lab-2"] .q1b-l.saas{stroke:var(--c-tra)}
+[id="01-lab-2"] .q1b-l.fab{stroke:var(--c-enl)}
+[id="01-lab-2"] .q1b-l.prop{stroke:var(--c-apl)}
+[id="01-lab-2"] .q1b-lan{stroke:var(--c-apl);stroke-dasharray:4 4;stroke-width:1.5}
+[id="01-lab-2"] .q1b-sw{display:inline-block;width:14px;height:4px;border-radius:2px;vertical-align:middle;margin-right:4px}
+[id="01-lab-2"] details{margin-top:8px}
+[id="01-lab-2"] summary{cursor:pointer;font:600 .86rem var(--f-display);color:var(--muted)}
+</style>
+<div class="ctls">
+  <label class="ctl">OLT <output id="q1b-olt-o"></output><input type="range" id="q1b-olt" min="5" max="300" step="1" value="48"></label>
+  <label class="ctl">Marcas de OLT <output id="q1b-mar-o"></output><input type="range" id="q1b-mar" min="1" max="5" value="2"></label>
+  <label class="ctl">ONT gestionadas hoy <output id="q1b-ont-o"></output><input type="range" id="q1b-ont" min="1000" max="150000" step="1000" value="100000"></label>
+  <label class="ctl">Crecimiento de ONT por año <output id="q1b-cre-o"></output><input type="range" id="q1b-cre" min="0" max="60" step="5" value="10"></label>
+  <label class="ctl">Personas en el equipo de desarrollo <output id="q1b-per-o"></output><input type="range" id="q1b-per" min="1" max="8" value="3"></label>
+</div>
+<details>
+  <summary>Supuestos de precio (inventados para el ejercicio)</summary>
+  <div class="ctls">
+    <label class="ctl">Servicio multimarca, US$ por ONT al mes <output id="q1b-pon-o"></output><input type="range" id="q1b-pon" min="0.02" max="0.5" step="0.01" value="0.12"></label>
+    <label class="ctl">Sistema del fabricante, US$ por OLT al año <output id="q1b-lic-o"></output><input type="range" id="q1b-lic" min="0" max="5000" step="100" value="1500"></label>
+    <label class="ctl">Costo anual de una persona, US$ <output id="q1b-sal-o"></output><input type="range" id="q1b-sal" min="15000" max="120000" step="5000" value="40000"></label>
+  </div>
+</details>
+<div class="lab-desliza" style="overflow-x:auto;margin-top:8px"><svg id="q1b-svg" viewBox="0 0 640 300" style="min-width:420px" role="img" aria-label="Costo acumulado a tres años de cada camino"></svg></div>
+<div class="legend"><span><span class="q1b-sw" style="background:var(--c-tra)"></span>Servicio multimarca</span> <span><span class="q1b-sw" style="background:var(--c-enl)"></span>Sistemas de cada fabricante</span> <span><span class="q1b-sw" style="background:var(--c-apl)"></span>Gestor propio</span></div>
+<div class="readout texto" id="q1b-out" aria-live="polite"></div></div><div class="prose"><p>Con los números de Fibra Ejemplo que trae el laboratorio (48 OLT, cien mil ONT y dos marcas), el gestor propio le gana al servicio multimarca antes de los tres años, pero no a los sistemas de cada fabricante. Lo que inclinó la decisión fue lo que la planilla no mide: una sola API para el OSS en lugar de una por marca, el inventario en casa y la libertad de comprar OLT de una tercera marca sin cambiar de herramienta.</p></div><div class="caso"><b>Un caso real</b><p>Un operador FTTH de la región empezó con un gestor en la nube cuando tenía dos OLT y pocos miles de clientes: en una semana estaba autorizando ONT desde el navegador. Tres años después tenía tres marcas, decenas de OLT y una factura mensual que crecía con cada cliente. Lo que lo llevó a construir el suyo no fue solo el precio: necesitaba que el alta la disparara su propio sistema de órdenes, sin una persona copiando números de serie entre pantallas, y la API del servicio no cubría todos sus modelos. Mantuvo el servicio un año más mientras su gestor propio crecía OLT por OLT. La lección que repiten estos operadores: la decisión no es para siempre, y la migración cuesta menos si el inventario siempre fue tuyo.</p></div></section>
+<section><h2>Fibra Ejemplo decide construir el suyo</h2><div class="prose"><p>Fibra Ejemplo tiene unos cien mil clientes de fibra en tres ciudades, ocho centrales y 48 OLT de dos marcas, que en el curso llamamos <b>marca A</b> y <b>marca B</b>. Las Acacias, el barrio de 512 casas de la central Norte, ya está encendido: unas 205 ONT el primer año, todas en la tarjeta 5 de la <code>OLT-NORTE-1</code>.</p><p>El comité aprobó construir, con una condición: empezar chico. El gestor arranca con las <b>20 OLT de las centrales Norte, Centro y Sur</b>, de las dos marcas, y crece a las 48 cuando haya probado que no rompe nada. De ahí el lema del proyecto: <b>veinte OLT, dos marcas y un solo botón de «autorizar»</b>.</p><p>Lo que el equipo tiene al empezar:</p><ul><li>La <code>OLT-NORTE-1</code>, de la <b>marca A</b>, con firmware <code>A-5.2</code>. Es la de Las Acacias, con Elena en <code>0/5/3/1</code> y Carmen en <code>0/5/3/5</code>.</li><li>La <code>OLT-NORTE-3</code>, de la <b>marca B</b>, con firmware <code>B-21.4</code>. Escribe sus posiciones de otra forma: <code>1/1/3:5</code> es la ONT 5 del puerto 3.</li><li>Una <b>red de gestión</b> separada de la de clientes, <code>10.10.0.0/16</code>, por donde se llega a la consola y al SNMP de cada OLT. En ella, las VLAN del barrio ya están definidas: 100 para Internet, 30 para voz, 40 para televisión y 50 para gestión.</li><li>Un sistema de órdenes en el OSS que hoy imprime la orden (<code>OS-77120</code> fue el alta de Carmen; <code>OS-80455</code>, el cambio de plan de Elena de Hogar 200 a Hogar 500) y una persona que la teclea en la OLT.</li><li>Una planilla con las ONT de cada puerto, que nadie actualiza desde hace meses.</li></ul><p>Lo que quiere lograr en un año:</p><ol class="steps"><li><span>Que un alta tome minutos, no horas, sin que nadie escriba un comando.</span></li><li><span>Que el inventario diga lo mismo que las OLT, y que cuando no lo diga, el gestor lo note.</span></li><li><span>Las potencias de cada ONT cada quince minutos, sin que la OLT se queje.</span></li><li><span>Una API para que el OSS le pida altas, bajas, cambios de plan y mudanzas.</span></li><li><span>Que Irene pueda responder, para cada comando que llegó a una OLT, quién lo pidió y por qué.</span></li></ol></div><figure class="fig fig-esquema" id="01-diagrama-5"><div class="lienzo"><svg viewBox="0 0 1000 400" style="min-width:780px" role="img" aria-label="El recorrido del curso en cinco paradas: el mapa (capítulos 1 y 2), hablar con la OLT (3 a 6), el modelo y el trabajo (7 a 11), el gestor y los demás sistemas (12 y 13) y a escala y en producción (14 a 16). Debajo de cada parada, lo que tiene Fibra Ejemplo al terminarla: de 20 OLT y una planilla a 48 OLT detrás de una API.">
+<style>.g15-s{font-size:12px}</style>
+<path d="M30 78 H970" class="ln s-apl" style="stroke-width:4"/>
+<circle cx="110.0" cy="78" r="20" class="c-apl"/><text x="110.0" y="84" text-anchor="middle" class="t t-b">1</text>
+<text x="110.0" y="32" text-anchor="middle" class="t t-b">El mapa</text><text x="110.0" y="50" text-anchor="middle" class="t g15-s t-m">cap. 1 y 2</text>
+<rect x="20" y="116" width="180" height="140" rx="10" class="caja"/>
+<text x="110.0" y="146" text-anchor="middle" class="t">qué hace y qué no</text>
+<text x="110.0" y="172" text-anchor="middle" class="t">las piezas</text>
+<rect x="20" y="278" width="180" height="76" rx="10" class="d-oper" style="fill-opacity:.4"/>
+<text x="110.0" y="298" text-anchor="middle" class="t t-xs t-b k-oper">FIBRA EJEMPLO TIENE</text>
+<text x="110.0" y="322" text-anchor="middle" class="t g15-s">20 OLT y una planilla</text>
+<circle cx="306.0" cy="78" r="20" class="c-apl"/><text x="306.0" y="84" text-anchor="middle" class="t t-b">2</text>
+<text x="306.0" y="32" text-anchor="middle" class="t t-b">Hablar con la OLT</text><text x="306.0" y="50" text-anchor="middle" class="t g15-s t-m">cap. 3 a 6</text>
+<rect x="216" y="116" width="180" height="140" rx="10" class="caja"/>
+<text x="306.0" y="146" text-anchor="middle" class="t">consola y SNMP</text>
+<text x="306.0" y="172" text-anchor="middle" class="t">NETCONF y REST</text>
+<text x="306.0" y="198" text-anchor="middle" class="t">driver por marca</text>
+<rect x="216" y="278" width="180" height="76" rx="10" class="d-oper" style="fill-opacity:.4"/>
+<text x="306.0" y="298" text-anchor="middle" class="t t-xs t-b k-oper">FIBRA EJEMPLO TIENE</text>
+<text x="306.0" y="322" text-anchor="middle" class="t g15-s">drivers A y B</text>
+<text x="306.0" y="342" text-anchor="middle" class="t g15-s">que pasan sus pruebas</text>
+<circle cx="502.0" cy="78" r="20" class="c-apl"/><text x="502.0" y="84" text-anchor="middle" class="t t-b">3</text>
+<text x="502.0" y="32" text-anchor="middle" class="t t-b">El modelo y el trabajo</text><text x="502.0" y="50" text-anchor="middle" class="t g15-s t-m">cap. 7 a 11</text>
+<rect x="412" y="116" width="180" height="140" rx="10" class="caja"/>
+<text x="502.0" y="146" text-anchor="middle" class="t">inventario</text>
+<text x="502.0" y="172" text-anchor="middle" class="t">descubrir ONT</text>
+<text x="502.0" y="198" text-anchor="middle" class="t">planes, tareas</text>
+<text x="502.0" y="224" text-anchor="middle" class="t">reconciliar</text>
+<rect x="412" y="278" width="180" height="76" rx="10" class="d-oper" style="fill-opacity:.4"/>
+<text x="502.0" y="298" text-anchor="middle" class="t t-xs t-b k-oper">FIBRA EJEMPLO TIENE</text>
+<text x="502.0" y="322" text-anchor="middle" class="t g15-s">altas sin teclear</text>
+<text x="502.0" y="342" text-anchor="middle" class="t g15-s">inventario = OLT</text>
+<circle cx="698.0" cy="78" r="20" class="c-apl"/><text x="698.0" y="84" text-anchor="middle" class="t t-b">4</text>
+<text x="698.0" y="32" text-anchor="middle" class="t t-b">Los demás sistemas</text><text x="698.0" y="50" text-anchor="middle" class="t g15-s t-m">cap. 12 y 13</text>
+<rect x="608" y="116" width="180" height="140" rx="10" class="caja"/>
+<text x="698.0" y="146" text-anchor="middle" class="t">API de órdenes</text>
+<text x="698.0" y="172" text-anchor="middle" class="t">ACS y BNG</text>
+<rect x="608" y="278" width="180" height="76" rx="10" class="d-oper" style="fill-opacity:.4"/>
+<text x="698.0" y="298" text-anchor="middle" class="t t-xs t-b k-oper">FIBRA EJEMPLO TIENE</text>
+<text x="698.0" y="322" text-anchor="middle" class="t g15-s">el OSS pide</text>
+<text x="698.0" y="342" text-anchor="middle" class="t g15-s">por API</text>
+<circle cx="894.0" cy="78" r="20" class="c-apl"/><text x="894.0" y="84" text-anchor="middle" class="t t-b">5</text>
+<text x="894.0" y="32" text-anchor="middle" class="t t-b">A escala</text><text x="894.0" y="50" text-anchor="middle" class="t g15-s t-m">cap. 14 a 16</text>
+<rect x="804" y="116" width="180" height="140" rx="10" class="caja"/>
+<text x="894.0" y="146" text-anchor="middle" class="t">colectar</text>
+<text x="894.0" y="172" text-anchor="middle" class="t">seguridad</text>
+<text x="894.0" y="198" text-anchor="middle" class="t">operación</text>
+<rect x="804" y="278" width="180" height="76" rx="10" class="d-oper" style="fill-opacity:.4"/>
+<text x="894.0" y="298" text-anchor="middle" class="t t-xs t-b k-oper">FIBRA EJEMPLO TIENE</text>
+<text x="894.0" y="322" text-anchor="middle" class="t g15-s">48 OLT detrás</text>
+<text x="894.0" y="342" text-anchor="middle" class="t g15-s">de una API</text>
+<text x="500" y="386" text-anchor="middle" class="t g15-s t-m">Cada parada agrega piezas al mismo proyecto en Python, probado contra OLT simuladas.</text>
+</svg></div><figcaption><b>El recorrido del curso.</b> Cinco paradas de izquierda a derecha, una por parte. El mapa (capítulos 1 y 2): qué hace el gestor y de qué piezas está hecho. Hablar con la OLT (3 a 6): consola, SNMP, NETCONF y APIs, y el <i>driver</i> por marca. El modelo y el trabajo (7 a 11): inventario, descubrimiento, plantillas de planes, tareas que se pueden repetir y reconciliación. El gestor y los demás sistemas (12 y 13): la API y el alta completa con el ACS y el BNG. A escala y en producción (14 a 16): colectar sin saturar, seguridad y operación. Debajo de cada parada, lo que tiene Fibra Ejemplo al terminarla, de «20 OLT y una planilla» a «48 OLT detrás de una API».</figcaption></figure><div class="prose"><p>Cada capítulo agrega una pieza a un mismo proyecto en Python, con OLT simuladas que corren en tu computadora y responden como lo harían las de la marca A y la marca B. En el capítulo 2 lo descargas y das tu primera alta. Si Python es nuevo para ti, lo básico está en <a href="https://aaramirez.github.io/programacion-python/temario.html" target="_blank" rel="noopener">Programación en Python</a>; si quieres repasar qué es una API antes del capítulo 12, en <a href="https://aaramirez.github.io/backend/temario.html" target="_blank" rel="noopener">Backend y APIs</a>. Y si quieres ver el gestor en el mapa de todo el operador, el capítulo 29 de <a href="https://aaramirez.github.io/telco/29-las-plataformas-de-gestion-en-la-practica.html" target="_blank" rel="noopener">Cómo funciona un telco</a> lo pone al lado del ACS y del NMS en una página.</p><p>La frontera que Valentina dibujó en la primera reunión, y con la que cierra este capítulo, es la que sostiene todo lo demás: <b>el gestor de OLT es dueño de la configuración de las OLT y de lo que ellas ven; todo lo demás lo pide o lo entrega por una API.</b></p></div><div class="quiz"><h3>Pruébate</h3><details><summary>¿Qué problema resuelve un gestor de OLT que no resuelve tener buenos técnicos?</summary><p>Pone todas las marcas detrás de una sola forma de pedir las cosas, encuentra y autoriza las ONT sin que nadie copie números de serie, guarda lo que debería haber en cada OLT y deja registro de cada cambio. Con buenos técnicos, el conocimiento sigue en la cabeza de pocas personas y cada alta depende de quién está de turno.</p></details><details><summary>¿Qué tiene un gestor que un control remoto universal no tiene?</summary><p>La vuelta: lee después de escribir para confirmar que el cambio quedó hecho, y compara lo que debería haber en cada OLT con lo que hay.</p></details><details><summary>Una clienta no navega por una factura vencida. ¿Qué sistema la corta, casi siempre?</summary><p>RADIUS y el BNG, que manejan la sesión. El gestor de OLT no corta por falta de pago en el caso normal.</p></details><details><summary>¿Quién cambia el nombre del Wi-Fi de una casa: el gestor de OLT o el ACS?</summary><p>El ACS, con TR-069. El gestor deja la ONT en línea y avisa; el equipo de la casa lo configura el ACS.</p></details><details><summary>Nombra tres de los cinco criterios para decidir entre construir y comprar.</summary><p>Marcas soportadas, control del dato, costo por ONT, dependencia del proveedor y equipo para mantenerlo.</p></details><details><summary>¿Por qué Fibra Ejemplo empieza con 20 OLT y no con las 48?</summary><p>Para probar el gestor en una parte de la red, con las dos marcas, antes de confiarle toda la red; si algo falla, el daño queda acotado.</p></details></div><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué diferencia hay entre GPON, XG-PON y XGS-PON, y qué cambia para un gestor cuando una OLT tiene puertos de los dos tipos?<small>Pista: busca «ITU-T G.9807.1 XGS-PON».</small></li><li>¿Qué quiere decir que una herramienta es de código abierto y qué licencias permiten usarla dentro de un producto comercial?<small>Pista: busca «licencia Apache 2.0 frente a GPL».</small></li><li>¿Cómo se calcula el costo total de propiedad (TCO) de un sistema de software a varios años?<small>Pista: busca «total cost of ownership software».</small></li><li>¿Qué es el modelo FCAPS y en qué letras cae el trabajo de un gestor de OLT?<small>Pista: busca «FCAPS ITU-T M.3400».</small></li><li>¿Qué es LF Broadband y qué otros proyectos abiertos de redes de acceso cuida además de VOLTHA?<small>Pista: busca «LF Broadband projects».</small></li></ol></div><div class="vids"><span>Para saber más</span><a class="vid" href="https://aaramirez.github.io/telco/29-las-plataformas-de-gestion-en-la-practica.html" target="_blank" rel="noopener">Las plataformas de gestión en la práctica, capítulo 29 de Cómo funciona un telco <small>lectura</small></a><a class="vid" href="https://aaramirez.github.io/olt/temario.html" target="_blank" rel="noopener">OLT: la cabecera de la red de fibra (curso) <small>lectura</small></a><a class="vid" href="https://docs.voltha.org/" target="_blank" rel="noopener">Documentación de VOLTHA (inglés) <small>referencia</small></a><a class="vid" href="https://api.smartolt.com/" target="_blank" rel="noopener">Documentación pública de la API de SmartOLT, un ejemplo del mercado (inglés) <small>referencia</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const SIS={gestor:'Gestor de OLT',nms:'NMS',bss:'BSS',oss:'OSS y orquestador',acs:'ACS',bng:'BNG y RADIUS'};
+  const T=[
+    ['Autorizar una ONT nueva en el puerto 0/5/3','gestor','Es el trabajo central del gestor: le habla a la OLT con la sintaxis de su marca y deja la ONT en línea.'],
+    ['Cambiar el nombre del Wi-Fi de una casa','acs','El Wi-Fi vive en el equipo de la casa, y a ese equipo lo configura el ACS con TR-069. El gestor ni lo ve.'],
+    ['Cortar el servicio por una factura vencida','bng','Casi siempre se hace en RADIUS y el BNG: se cambia la sesión con un CoA y la ONT sigue en línea. Cortar en la OLT es posible, pero más caro de deshacer (capítulo 13).'],
+    ['Ver la potencia de las 26 ONT de un puerto','gestor','La OLT mide cuánta luz recibe cada ONT y el gestor se la pregunta, por consola o por SNMP (capítulos 3 y 4).'],
+    ['Facturar el plan Hogar 500 de este mes','bss','Precio, ciclo y factura son del BSS. Para el gestor, Hogar 500 es solo una plantilla técnica.'],
+    ['Avisar que se cayó el enlace entre la central Norte y el core','nms','Un enlace entre routers no es de la OLT. Lo vigila el NMS, que mira toda la red.'],
+    ['Repartir un alta entre la OLT, el ACS y RADIUS, en orden','oss','Ese reparto es el trabajo del orquestador del OSS. El gestor hace su paso y avisa.'],
+    ['Cambiar en la OLT el perfil de la ONT de Elena al pasar a Hogar 500','gestor','Si el plan nuevo usa otro perfil en la OLT, el cambio lo hace el gestor. La velocidad que siente Elena, en cambio, la limita el BNG.'],
+    ['Aplicar la política PLAN-500 a la sesión de Elena','bng','La velocidad de la sesión la aplica el BNG con la política que le dice RADIUS, por ejemplo con un CoA.'],
+    ['Detectar una ONT que aparece sin configurar','gestor','El gestor sondea los puertos o escucha el aviso de la OLT y empareja la ONT con su orden (capítulo 8).'],
+    ['Actualizar el firmware del router Wi-Fi de la casa','acs','El firmware del equipo de la casa se cambia con el ACS. El de la OLT es otra historia, y no es tarea diaria del gestor.'],
+    ['Saber qué ONT debería haber en cada puerto','gestor','Es el inventario del gestor: lo que quiere que haya, para compararlo con lo que la OLT dice que hay (capítulo 7).'],
+    ['Registrar el contrato y el precio de un cliente','bss','El contrato es del negocio. El gestor solo recibe la orden técnica que sale de él.'],
+    ['Vigilar la temperatura y la energía de la central','nms','Sensores, baterías y aire acondicionado los vigila el NMS. Si la OLT avisa de su propia temperatura, el gestor puede reenviar esa alarma.'],
+    ['Abrir la orden de instalación y agendar a Jorge','oss','Las órdenes de trabajo y la agenda del técnico viven en el OSS.']
+  ];
+  let sel=0, asig=new Array(T.length).fill(null);
+  const cont=$('#q1a-tareas'), sis=$('#q1a-sis');
+  T.forEach((t,i)=>{
+    const b=document.createElement('button');b.type='button';b.className='q1a-t';b.dataset.i=i;
+    b.innerHTML='<span>'+t[0]+'</span><span class="q1a-et">sin asignar</span>';
+    b.addEventListener('click',()=>{sel=i;pintar();sis.querySelector('button').focus();});
+    cont.appendChild(b);
+  });
+  Object.keys(SIS).forEach(k=>{
+    const b=document.createElement('button');b.type='button';b.textContent=SIS[k];if(k==='gestor')b.className='gestor';
+    b.addEventListener('click',()=>{asignar(k);});
+    sis.appendChild(b);
+  });
+  function asignar(k){
+    if(sel===null)return;
+    asig[sel]=k;
+    const t=T[sel], ok=k===t[1];
+    $('#q1a-out').innerHTML='<span class="'+(ok?'ok':'warn')+'">'+(ok?'Bien: ':'No: ')+t[0]+' → '+SIS[t[1]]+'</span><span>'+(ok?'':'Elegiste '+SIS[k]+'. ')+t[2]+'</span>';
+    const sig=asig.findIndex(a=>a===null);
+    sel=sig>=0?sig:null;
+    pintar();
+    if(sel!==null)cont.children[sel].focus();
+  }
+  function pintar(){
+    [...cont.children].forEach((b,i)=>{
+      const a=asig[i];b.setAttribute('aria-pressed',i===sel?'true':'false');
+      b.classList.toggle('ok',a!==null&&a===T[i][1]);b.classList.toggle('mal',a!==null&&a!==T[i][1]);
+      b.querySelector('.q1a-et').textContent=a===null?'sin asignar':(a===T[i][1]?'✓ ':'✗ ')+SIS[a]+(a!==T[i][1]?' · es de '+SIS[T[i][1]]:'');
+    });
+    const hechas=asig.filter(a=>a!==null).length, bien=asig.filter((a,i)=>a===T[i][1]).length;
+    $('#q1a-paso').textContent=sel===null?'Terminaste: '+bien+' de 15 bien. Toca cualquier tarea para cambiar tu respuesta.':'Tarea elegida: «'+T[sel][0]+'». Ahora elige el sistema.';
+    let h='';
+    Object.keys(SIS).forEach(k=>{
+      const tot=T.filter(t=>t[1]===k).length, ok=T.filter((t,i)=>t[1]===k&&asig[i]===k).length;
+      h+='<div class="q1a-fila'+(k==='gestor'?' gestor':'')+'"><span>'+SIS[k]+'</span><span class="q1a-bar"><span style="width:'+(ok/tot*100)+'%"></span></span><span>'+ok+'/'+tot+'</span></div>';
+    });
+    $('#q1a-barras').innerHTML=h;
+    if(hechas===T.length&&!$('#q1a-out').dataset.fin){
+      $('#q1a-out').dataset.fin='1';
+      $('#q1a-out').innerHTML+='<span class="big">'+bien+' de 15 bien. Del gestor son 5 de 15: autorizar, descubrir, potencias, perfil en la OLT e inventario.</span><span>Todo lo demás lo pide o lo entrega por una API. El cambio de plan de Elena toca dos sistemas: el gestor (perfil en la OLT) y el BNG (velocidad de la sesión).</span>';
+    }
+  }
+  $('#q1a-todas').addEventListener('click',()=>{asig=T.map(t=>t[1]);sel=null;$('#q1a-out').dataset.fin='';$('#q1a-out').innerHTML='';pintar();});
+  $('#q1a-reset').addEventListener('click',()=>{asig.fill(null);sel=0;$('#q1a-out').dataset.fin='';$('#q1a-out').innerHTML='';pintar();});
+  pintar();
+})();
+</script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const ids=['olt','mar','ont','cre','per','pon','lic','sal'];
+  const fmt=n=>'US$ '+Math.round(n).toLocaleString('es');
+  function v(k){return +$('#q1b-'+k).value;}
+  function calc(){
+    const olt=v('olt'),mar=v('mar'),ont0=v('ont'),cre=v('cre')/100,per=v('per'),pon=v('pon'),lic=v('lic'),sal=v('sal');
+    const g=Math.pow(1+cre,1/12);
+    // meses hasta que el gestor propio reemplaza al servicio: base 6 persona-meses + 4 por marca + 1 por cada 50 OLT
+    const pm=6+4*mar+Math.ceil(olt/50);
+    const lanz=Math.max(2,Math.ceil(pm/Math.max(1,per*0.8)));
+    let s=[0],f=[0],p=[0];let as=0,af=0,ap=0;
+    for(let m=1;m<=36;m++){
+      const ont=ont0*Math.pow(g,m);
+      as+=ont*pon+0.5*sal/12+(m===1?3000:0);
+      af+=olt*lic/12+mar*0.5*sal/12;
+      const infra=500+ont*0.004;
+      ap+=per*sal/12+infra+(m<=lanz?ont*pon+(m===1?3000:0):0);
+      s.push(as);f.push(af);p.push(ap);
+    }
+    return {s,f,p,lanz,per,mar,olt,ont36:ont0*Math.pow(g,36)};
+  }
+  function dibujar(r){
+    const W=640,H=300,L=70,R=20,T=16,B=40;
+    const max=Math.max(...r.s,...r.f,...r.p)*1.05||1;
+    const X=m=>L+(W-L-R)*m/36,Y=c=>T+(H-T-B)*(1-c/max);
+    let h='';
+    for(let i=0;i<=4;i++){const c=max*i/4,y=Y(c);h+='<line x1="'+L+'" y1="'+y+'" x2="'+(W-R)+'" y2="'+y+'" class="q1b-ej"/><text x="'+(L-6)+'" y="'+(y+4)+'" text-anchor="end" class="q1b-tx">'+(c>=1e6?(c/1e6).toFixed(1)+' M':Math.round(c/1000)+' k')+'</text>';}
+    for(let m=0;m<=36;m+=6)h+='<text x="'+X(m)+'" y="'+(H-B+18)+'" text-anchor="middle" class="q1b-tx">'+(m===0?'mes 0':m)+'</text>';
+    h+='<text x="'+((W+L)/2)+'" y="'+(H-4)+'" text-anchor="middle" class="q1b-tx">meses · costo acumulado en US$</text>';
+    h+='<line x1="'+X(r.lanz)+'" y1="'+T+'" x2="'+X(r.lanz)+'" y2="'+(H-B)+'" class="q1b-lan"/><text x="'+(X(r.lanz)+4)+'" y="'+(T+12)+'" class="q1b-tx">el gestor propio entra</text>';
+    const pl=(a,c)=>'<polyline class="q1b-l '+c+'" points="'+a.map((v,m)=>X(m).toFixed(1)+','+Y(v).toFixed(1)).join(' ')+'"/>';
+    h+=pl(r.s,'saas')+pl(r.f,'fab')+pl(r.p,'prop');
+    $('#q1b-svg').innerHTML=h;
+  }
+  function act(){
+    $('#q1b-olt-o').textContent=v('olt');$('#q1b-mar-o').textContent=v('mar');
+    $('#q1b-ont-o').textContent=v('ont').toLocaleString('es');$('#q1b-cre-o').textContent=v('cre')+' %';
+    $('#q1b-per-o').textContent=v('per');$('#q1b-pon-o').textContent=v('pon').toFixed(2).replace('.',',');
+    $('#q1b-lic-o').textContent=v('lic').toLocaleString('es');$('#q1b-sal-o').textContent=v('sal').toLocaleString('es');
+    const r=calc();dibujar(r);
+    const tot={'el servicio multimarca':r.s[36],'los sistemas de cada fabricante':r.f[36],'el gestor propio':r.p[36]};
+    const gan=Object.keys(tot).sort((a,b)=>tot[a]-tot[b])[0];
+    let cruce=null;for(let m=36;m>=1;m--){if(r.p[m]<=r.s[m])cruce=m;else break;}
+    let h='<span class="big">Lo más barato a tres años: '+gan+'.</span>'+
+      '<span>Servicio multimarca: '+fmt(r.s[36])+' · fabricantes: '+fmt(r.f[36])+' · gestor propio: '+fmt(r.p[36])+'.</span>'+
+      '<span>El gestor propio tarda unos '+r.lanz+' meses en reemplazar al servicio; mientras tanto se pagan los dos. '+(cruce?'Su costo acumulado queda por debajo del servicio desde el mes '+cruce+'.':'En tres años no alcanza al servicio.')+'</span>'+
+      '<span>Al mes 36 el operador gestiona unas '+Math.round(r.ont36).toLocaleString('es')+' ONT.</span>';
+    if(r.per<2)h+='<span class="warn">Con una sola persona, el gestor propio es otro «único que sabe los comandos»: si se va, nadie lo mantiene.</span>';
+    if(r.mar>=3&&r.per<r.mar)h+='<span class="warn">'+r.mar+' marcas para '+r.per+' personas: cada firmware nuevo de cada marca es trabajo del mismo equipo.</span>';
+    h+='<span>Ningún camino es gratis en personas: conectar el servicio con el OSS se cuenta como media persona, y conectar el sistema de cada fabricante, media persona por marca ('+r.mar+' '+(r.mar>1?'pantallas distintas':'pantalla')+').</span>';
+    $('#q1b-out').innerHTML=h;
+  }
+  ids.forEach(k=>$('#q1b-'+k).addEventListener('input',act));
+  act();
+})();
+</script>
+</body>
+</html>

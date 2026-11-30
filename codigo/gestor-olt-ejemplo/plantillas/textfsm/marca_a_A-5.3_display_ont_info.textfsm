@@ -1,0 +1,11 @@
+Value PUERTO (\d+/\d+/\d+)
+Value NUMERO (\d+)
+Value ESTADO (online|offline)
+Value SERIE (EJMP[0-9A-F]{8})
+Value PERFIL (\S+)
+Value DESCRIPCION (.*?)
+
+# Marca A, firmware A-5.3: la columna Run-state pasó antes del SN.
+# F/S/P  ONT-ID  Run-state  SN  Profile  Description
+Start
+  ^\s+${PUERTO}\s+${NUMERO}\s+${ESTADO}\s+${SERIE}\s+${PERFIL}\s*${DESCRIPCION}\s*$$ -> Record

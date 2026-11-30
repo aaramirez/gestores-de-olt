@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Colectar sin saturar · Gestores de OLT: el software que administra la red de fibra · Gestores de OLT: el software que administra la red de fibra</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se diseña y se construye el software que administra muchas OLT de varias marcas: la arquitectura, las formas de hablar con cada equipo (consola, SNMP, NETCONF/YANG y APIs), los traductores por marca, el modelo de datos, el autodescubrimiento de ONT, las plantillas de planes, las tareas idempotentes, la reconciliación, la API hacia los demás sistemas, la seguridad, la escala y las pruebas, con Python.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="colectar-sin-saturar">
+<header class="topbar"><a class="brand" href="index.html"><b>Gestores</b> de OLT</a><span class="eyebrow">Curso visual e interactivo · Telco</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 14 DE 16</span><h1>Colectar potencias, estados y alarmas sin saturar las OLT</h1><p class="lede">El tablero quiere ver todo, siempre y al día; la OLT tiene una CPU pequeña que además tiene que atender la red. Este capítulo arma el colector del gestor: qué se pregunta, cada cuánto, a cuántas OLT a la vez, qué se deja que avise la propia OLT y qué se guarda.</p></header>
+<section><div class="prose"><p>La primera versión del colector la escribió Valentina en una tarde, y era simple: cada minuto, recorrer las veinte OLT de las centrales Norte, Centro y Sur, entrar por consola y pedir la potencia de cada ONT. En el laboratorio, contra una OLT simulada, funcionaba de maravilla. La primera noche en la red de verdad, a las dos de la mañana, Rodrigo, el ingeniero de guardia, recibió una llamada de Daniela desde el NOC: la <code>OLT-NORTE-3</code> respondía tarde a todo, Jorge no podía entrar por consola para una reparación urgente porque «se había alcanzado el máximo de sesiones», y dos ONT recién conectadas llevaban media hora sin aparecer como nuevas.</p><p>Nada de eso era culpa de la OLT: era el colector, que la interrogaba sin pausa. Este capítulo cuenta cómo se arregló: qué se pregunta y cada cuánto, cuántas preguntas a la vez, qué avisa la OLT por su cuenta, qué se guarda y cómo un número se vuelve una alarma útil. El código vive en <code>gestor/colector.py</code>, en el esqueleto del curso.</p></div></section>
+<section><h2>El inspector que recorre los pisos</h2><div class="prose"><p>Un <b>colector</b> (<i>collector</i>) es la pieza del gestor que lee datos de las OLT de forma periódica: estados, potencias, contadores y alarmas. Ya apareció en el <a href="02-arquitectura.html">capítulo 2</a>, como la pieza por la que «suben» los datos, en sentido contrario a la cola de trabajos, por la que «bajan» los cambios.</p></div><div class="analogia"><b>Imagínalo así</b><p>Piensa en el inspector de un edificio de oficinas de veinte pisos. Su trabajo es saber cómo está cada piso: si hay luz, si funciona el aire, si alguien dejó una ventana abierta. No puede estar en todos los pisos a la vez, así que los recorre. Si pasa por cada piso cada cinco minutos, los ascensores se llenan de inspector y la gente que trabaja no cabe; si pasa una vez al día, se entera del incendio por el diario. El inspector sensato hace tres cosas: revisa seguido lo que cambia rápido y es grave (las alarmas de incendio) y de vez en cuando lo que cambia lento (las manchas de humedad); manda ayudantes, pero no más de dos por piso, para no estorbar; y le pide al portero de cada piso que lo llame si pasa algo urgente, en lugar de ir a preguntar cada minuto.</p></div><div class="prose"><p>Esas tres ideas son el capítulo: <b>el calendario</b> (cada dato con su ritmo), <b>la concurrencia con límite</b> (muchas OLT a la vez, pocas sesiones por OLT) y <b>los avisos</b> (lo urgente lo cuenta la OLT). El resto es qué hacer con lo que llega.</p></div></section>
+<section><h2>La CPU de la tarjeta de control es poca</h2><div class="prose"><p>Una OLT tiene dos mundos adentro. Uno es el de las <b>tarjetas de servicio</b> (<i>service boards</i>), las que llevan los puertos PON y mueven el tráfico de los clientes: tienen chips especializados que reenvían millones de paquetes por segundo sin pensar. El otro es la <b>tarjeta de control</b> (<i>control board</i> o <i>main control board</i>), el cerebro del equipo, con una <b>CPU</b> (<i>Central Processing Unit</i>, unidad central de procesamiento) de propósito general, parecida a la de un router doméstico bueno, no a la de un servidor. Cómo está armado el chasis está en el capítulo de <a href="https://aaramirez.github.io/olt/02-chasis-y-tarjetas.html" target="_blank" rel="noopener">chasis y tarjetas del curso «OLT»</a>; aquí importa lo que hace esa CPU.</p><p>Esa CPU ya tiene trabajo antes de que llegue el gestor: registrar las ONT, hablar con cada una por <b>OMCI</b> (<i>ONT Management and Control Interface</i>, interfaz de gestión y control de la ONT) y procesar los protocolos de control. Cada sesión de consola, cada pedido <b>SNMP</b> (<i>Simple Network Management Protocol</i>, protocolo simple de gestión de red) y cada conversación <b>NETCONF</b> (<i>Network Configuration Protocol</i>, protocolo de configuración de red) se suma a esa carga.</p><p>Y hay un detalle que lo empeora: <b>la potencia que recibe la ONT la mide la propia ONT.</b> Cuando el gestor la pide, la tarjeta de control se la pregunta por OMCI y espera. Leer un puerto de 64 ONT son 64 pequeñas conversaciones dentro de la OLT, mucho más caro que leer un contador que la OLT ya tiene en la mano.</p><p>Los síntomas de una OLT a la que se le pregunta de más se repiten en todas las marcas:</p><ul><li><b>Respuestas lentas o tiempos de espera vencidos</b> en el gestor, que reintenta y empeora la carga.</li><li><b>Sesiones rechazadas.</b> Las OLT limitan cuántas sesiones de consola aceptan a la vez (en los equipos reales suele ser un número de una cifra, que figura en el manual; en este capítulo, cuatro). Si el colector ocupa todas, el técnico se queda afuera.</li><li><b>Avisos perdidos o atrasados.</b> El autodescubrimiento de ONT nuevas (<a href="08-descubrimiento-y-autorizacion.html">capítulo 8</a>) y los <i>traps</i> compiten por la misma CPU. Es exactamente lo que vio Daniela: ONT conectadas que tardaban media hora en aparecer.</li></ul><p>La regla que sale de aquí tiene dos partes. Primero, <b>la OLT tiene un presupuesto de consultas</b>, y el colector lo gasta en nombre de todo el gestor: la reconciliación (<a href="11-reconciliacion-y-deriva.html">capítulo 11</a>), los trabajos de la cola y el técnico que entra por consola necesitan su parte. Segundo, <b>el presupuesto se mide, no se adivina</b>: el colector lee también la CPU de la tarjeta de control (casi todas las OLT la publican por SNMP) y, si pasa de un límite, baja el ritmo él solo.</p></div></section>
+<section><h2>Sondeo con calendario</h2><div class="prose"><p><b>Sondear</b> (<i>polling</i>) es preguntar periódicamente. El error de la primera versión fue sondear todo con el mismo ritmo, el más rápido. La corrección fue un <b>calendario de sondeo</b> (<i>polling schedule</i>): una tabla que dice, para cada tipo de dato, cada cuánto se pregunta y por qué puerta.</p><div class="tbl"><table><thead><tr><th>Dato</th><th>Cada cuánto</th><th>Por qué ese ritmo</th><th>Puerta típica</th></tr></thead><tbody><tr><td>Estado de cada ONT (en línea, caída, sin energía)</td><td>1 minuto, como respaldo de los <i>traps</i></td><td>Un cliente caído es urgente; el <i>trap</i> avisa antes, el sondeo atrapa el que se perdió</td><td>SNMP</td></tr><tr><td>Estado de puertos PON y tarjetas</td><td>1 minuto</td><td>Una tarjeta caída son cientos de clientes</td><td>SNMP</td></tr><tr><td>CPU y memoria de la tarjeta de control</td><td>1 minuto</td><td>Es la que dice si el colector puede seguir</td><td>SNMP</td></tr><tr><td>Potencia de cada ONT (la que recibe la ONT y la que recibe la OLT)</td><td>15 minutos</td><td>La fibra se degrada en días, no en segundos</td><td>SNMP o consola</td></tr><tr><td>Contadores de tráfico de los puertos de subida</td><td>5 minutos</td><td>Para ver saturación y tendencias</td><td>SNMP</td></tr><tr><td>Versión de firmware, tarjetas instaladas, perfiles</td><td>1 vez al día</td><td>Cambia solo cuando alguien la cambia</td><td>Consola o NETCONF</td></tr><tr><td>Configuración completa</td><td>1 vez por noche, en la reconciliación</td><td>Es la lectura más cara de todas</td><td>Consola o NETCONF</td></tr></tbody></table></div><p>Los números son de ejemplo, pero las proporciones son las habituales. La luz de una fibra no cambia de un minuto al otro salvo por un corte, y un corte se detecta con el estado, no con la potencia. Leer las potencias cada minuto en lugar de cada quince multiplica por quince el trabajo de la CPU sin agregar información.</p></div><figure class="fig fig-esquema" id="14-diagrama-1"><div class="lienzo"><svg viewBox="0 0 960 400" style="min-width:760px" role="img" aria-label="Los relojes del colector en una hora, de las 10:00 a las 11:00: estados de ONT, puertos y CPU se leen cada minuto; contadores de subida cada cinco minutos; potencias en cuatro rondas de quince minutos, cada una con una franja que muestra cuánto dura leer toda la OLT; la configuración no se lee en esta hora porque toca a las 03:00; los traps llegan cuando pasa algo, sin calendario. A la derecha, el costo de cada fila en esa hora.">
+<defs><marker id="o14d1-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--warm)"/></marker></defs>
+<line x1="200" y1="52" x2="800" y2="52" class="ln"/>
+<line x1="200.0" y1="46" x2="200.0" y2="350" class="vida"/>
+<text x="200.0" y="38" text-anchor="middle" class="t t-s t-mono">10:00</text>
+<line x1="350.0" y1="46" x2="350.0" y2="350" class="vida"/>
+<text x="350.0" y="38" text-anchor="middle" class="t t-s t-mono">10:15</text>
+<line x1="500.0" y1="46" x2="500.0" y2="350" class="vida"/>
+<text x="500.0" y="38" text-anchor="middle" class="t t-s t-mono">10:30</text>
+<line x1="650.0" y1="46" x2="650.0" y2="350" class="vida"/>
+<text x="650.0" y="38" text-anchor="middle" class="t t-s t-mono">10:45</text>
+<line x1="800.0" y1="46" x2="800.0" y2="350" class="vida"/>
+<text x="800.0" y="38" text-anchor="middle" class="t t-s t-mono">11:00</text>
+<text x="830" y="38" class="t t-xs t-b t-m">COSTO EN LA HORA</text>
+<text x="20" y="86" class="t t-b">Estados y CPU</text><text x="20" y="102" class="t t-s t-m">cada minuto</text>
+<text x="20" y="146" class="t t-b">Contadores de subida</text><text x="20" y="162" class="t t-s t-m">cada 5 minutos</text>
+<text x="20" y="206" class="t t-b">Potencias de las ONT</text><text x="20" y="222" class="t t-s t-m">cada 15 minutos</text>
+<text x="20" y="266" class="t t-b">Configuración</text><text x="20" y="282" class="t t-s t-m">una vez por noche</text>
+<text x="20" y="326" class="t t-b">Traps</text><text x="20" y="342" class="t t-s t-m">cuando pasa algo</text>
+<line x1="202.0" y1="80" x2="202.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="212.0" y1="80" x2="212.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="222.0" y1="80" x2="222.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="232.0" y1="80" x2="232.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="242.0" y1="80" x2="242.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="252.0" y1="80" x2="252.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="262.0" y1="80" x2="262.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="272.0" y1="80" x2="272.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="282.0" y1="80" x2="282.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="292.0" y1="80" x2="292.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="302.0" y1="80" x2="302.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="312.0" y1="80" x2="312.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="322.0" y1="80" x2="322.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="332.0" y1="80" x2="332.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="342.0" y1="80" x2="342.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="352.0" y1="80" x2="352.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="362.0" y1="80" x2="362.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="372.0" y1="80" x2="372.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="382.0" y1="80" x2="382.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="392.0" y1="80" x2="392.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="402.0" y1="80" x2="402.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="412.0" y1="80" x2="412.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="422.0" y1="80" x2="422.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="432.0" y1="80" x2="432.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="442.0" y1="80" x2="442.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="452.0" y1="80" x2="452.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="462.0" y1="80" x2="462.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="472.0" y1="80" x2="472.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="482.0" y1="80" x2="482.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="492.0" y1="80" x2="492.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="502.0" y1="80" x2="502.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="512.0" y1="80" x2="512.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="522.0" y1="80" x2="522.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="532.0" y1="80" x2="532.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="542.0" y1="80" x2="542.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="552.0" y1="80" x2="552.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="562.0" y1="80" x2="562.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="572.0" y1="80" x2="572.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="582.0" y1="80" x2="582.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="592.0" y1="80" x2="592.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="602.0" y1="80" x2="602.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="612.0" y1="80" x2="612.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="622.0" y1="80" x2="622.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="632.0" y1="80" x2="632.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="642.0" y1="80" x2="642.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="652.0" y1="80" x2="652.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="662.0" y1="80" x2="662.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="672.0" y1="80" x2="672.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="682.0" y1="80" x2="682.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="692.0" y1="80" x2="692.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="702.0" y1="80" x2="702.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="712.0" y1="80" x2="712.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="722.0" y1="80" x2="722.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="732.0" y1="80" x2="732.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="742.0" y1="80" x2="742.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="752.0" y1="80" x2="752.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="762.0" y1="80" x2="762.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="772.0" y1="80" x2="772.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="782.0" y1="80" x2="782.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<line x1="792.0" y1="80" x2="792.0" y2="100" class="ln s-red" style="stroke-width:2"/>
+<text x="830" y="88" class="t t-s">60 lecturas cortas</text><text x="830" y="102" class="t t-s t-m">baratas (SNMP)</text>
+<rect x="202.0" y="140" width="6" height="20" rx="1" class="c-tra"/>
+<rect x="252.0" y="140" width="6" height="20" rx="1" class="c-tra"/>
+<rect x="302.0" y="140" width="6" height="20" rx="1" class="c-tra"/>
+<rect x="352.0" y="140" width="6" height="20" rx="1" class="c-tra"/>
+<rect x="402.0" y="140" width="6" height="20" rx="1" class="c-tra"/>
+<rect x="452.0" y="140" width="6" height="20" rx="1" class="c-tra"/>
+<rect x="502.0" y="140" width="6" height="20" rx="1" class="c-tra"/>
+<rect x="552.0" y="140" width="6" height="20" rx="1" class="c-tra"/>
+<rect x="602.0" y="140" width="6" height="20" rx="1" class="c-tra"/>
+<rect x="652.0" y="140" width="6" height="20" rx="1" class="c-tra"/>
+<rect x="702.0" y="140" width="6" height="20" rx="1" class="c-tra"/>
+<rect x="752.0" y="140" width="6" height="20" rx="1" class="c-tra"/>
+<text x="830" y="148" class="t t-s">12 lecturas</text><text x="830" y="162" class="t t-s t-m">baratas (SNMP)</text>
+<rect x="202.0" y="198" width="60.0" height="24" rx="4" class="c-fis"/>
+<text x="208.0" y="214" class="t t-s">~6 min</text>
+<rect x="352.0" y="198" width="60.0" height="24" rx="4" class="c-fis"/>
+<text x="358.0" y="214" class="t t-s">~6 min</text>
+<rect x="502.0" y="198" width="60.0" height="24" rx="4" class="c-fis"/>
+<text x="508.0" y="214" class="t t-s">~6 min</text>
+<rect x="652.0" y="198" width="60.0" height="24" rx="4" class="c-fis"/>
+<text x="658.0" y="214" class="t t-s">~6 min</text>
+<text x="830" y="208" class="t t-s">4 rondas: la carga</text><text x="830" y="222" class="t t-s t-m">más cara (OMCI)</text>
+<rect x="200" y="258" width="600" height="24" rx="4" class="caja" style="stroke-dasharray:4 4"/>
+<text x="500.0" y="274" text-anchor="middle" class="t t-s t-m">no se lee en esta hora: toca a las 03:00, con la reconciliación</text>
+<text x="830" y="268" class="t t-s">0 ahora; 1 lectura</text><text x="830" y="282" class="t t-s t-m">completa por noche</text>
+<line x1="273.0" y1="312" x2="273.0" y2="336" class="ln s-warm" style="stroke-width:2.4" marker-end="url(#o14d1-fl)"/>
+<line x1="436.0" y1="312" x2="436.0" y2="336" class="ln s-warm" style="stroke-width:2.4" marker-end="url(#o14d1-fl)"/>
+<line x1="440.0" y1="312" x2="440.0" y2="336" class="ln s-warm" style="stroke-width:2.4" marker-end="url(#o14d1-fl)"/>
+<line x1="612.0" y1="312" x2="612.0" y2="336" class="ln s-warm" style="stroke-width:2.4" marker-end="url(#o14d1-fl)"/>
+<text x="279.0" y="350" class="t t-s">ONT caída</text><text x="446.0" y="350" class="t t-s">2 ONT nuevas</text><text x="618.0" y="350" class="t t-s">último aviso</text>
+<text x="830" y="328" class="t t-s">los que haya;</text><text x="830" y="342" class="t t-s t-m">la OLT no espera</text>
+<text x="480" y="388" text-anchor="middle" class="t t-s t-m">Cada fila tiene su ritmo: lo urgente y barato, seguido; lo caro y lento, de vez en cuando; lo imprevisto, por aviso.</text>
+</svg></div><figcaption><b>Los relojes del colector en una hora.</b> El tiempo corre de izquierda a derecha, de las 10:00 a las 11:00. Cada fila es un tipo de dato con su ritmo: arriba, los estados y la CPU, con una marca por minuto; luego los contadores de subida cada cinco minutos; después las potencias, cuatro rondas de quince minutos, cada una dibujada como una franja que muestra cuánto dura leer toda la OLT; abajo, la configuración, que esta hora no se lee porque toca a las 03:00. La última fila son los <i>traps</i>: flechas que llegan cuando pasa algo, sin calendario. A la derecha, cuántas consultas le cuesta a la OLT cada fila en esa hora.</figcaption></figure><div class="prose"><p>Tres detalles convierten la tabla en un calendario que funciona:</p><p><b>Repartir, no amontonar.</b> Si las veinte OLT empiezan su ronda a las 10:00:00 en punto, a esa hora se abren cuarenta sesiones y a las 10:05 ninguna. Con un desfase fijo por OLT (la <code>OLT-NORTE-1</code> en el segundo 0, la <code>OLT-NORTE-2</code> en el 45, la siguiente en el 90) el trabajo es el mismo y la carga queda pareja.</p><p><b>Leer por puerto, no por ONT.</b> En la consola de la marca A, <code>display ont optical-info 0/5/3 5</code> trae una sola ONT: un puerto son 64 idas y vueltas, cada una esperando el <i>prompt</i>. Por SNMP, un <code>bulkwalk</code> de la columna de potencias trae el puerto entero en pocos paquetes (<a href="04-snmp.html">capítulo 4</a>). Por eso la interfaz común tiene <code>leer_potencias(puerto)</code> y no <code>leer_potencia(ont)</code>.</p><p><b>El dato lleva su hora.</b> Cuando Lucía, desde atención, mira la potencia de Carmen, el tablero le dice «−21,4 dBm, leída a las 10:15». Si hace falta un dato fresco, el botón «leer ahora» pone un pedido con prioridad en el colector, con su propio límite por usuario.</p></div></section>
+<section><h2>Concurrencia con <code>asyncio</code>: muchas OLT a la vez, pocas sesiones por OLT</h2><div class="prose"><p>Leer veinte OLT una tras otra es lento por una razón que no tiene que ver con la CPU del gestor: casi todo el tiempo <b>se está esperando</b>. Se manda un comando y se espera la respuesta; se pide un <code>bulkwalk</code> y se espera el paquete. Mientras espera la <code>OLT-NORTE-1</code>, el colector podría estar preguntándole a la <code>OLT-CENTRO-2</code>.</p><p>Python resuelve esa espera con <b><code>asyncio</code></b>, su biblioteca de <b>programación asíncrona</b> (<i>asynchronous programming</i>): las funciones que esperan se escriben como <b>corrutinas</b> (<i>coroutines</i>), que se pausan en cada <code>await</code> y ceden el turno, y un <b>bucle de eventos</b> (<i>event loop</i>) despierta a la que ya tiene su respuesta. Con un solo hilo, el colector lleva cientos de conversaciones a la vez; <code>asyncssh</code>, Scrapli y pysnmp tienen versión asíncrona.</p><p>Pero la concurrencia sin límite es justo lo que tumbó a la <code>OLT-NORTE-3</code>: si cada puerto es una tarea y todas arrancan a la vez, una OLT de 80 puertos recibe 80 sesiones de golpe. Hacen falta dos límites distintos, y el colector los implementa con <b>semáforos</b> (<i>semaphores</i>), contadores de lugares libres: quien quiere entrar toma un lugar y, si no hay, espera en la puerta hasta que alguien salga.</p><ul><li><b>Un semáforo por OLT</b>, con pocos lugares (dos, en Fibra Ejemplo), protege a cada OLT: nunca más de dos sesiones del colector a la vez, y siempre quedan otras dos para el técnico y los trabajos de la cola.</li><li><b>Un semáforo global</b>, con más lugares (veinte, al principio), protege al gestor: su red de gestión, sus descriptores de archivos y su base de datos.</li></ul><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">import asyncio</span>
+<span class="ln"></span>
+<span class="ln">SESIONES_POR_OLT = 2</span>
+<span class="ln">SESIONES_TOTALES = 20</span>
+<span class="ln"></span>
+<span class="ln">async def leer_puerto(driver, puerto, sem_olt, sem_global):</span>
+<span class="ln">    async with sem_olt, sem_global:   # turno en su OLT, luego lugar global</span>
+<span class="ln">        return await asyncio.wait_for(driver.leer_potencias(puerto), timeout=30)</span>
+<span class="ln"></span>
+<span class="ln">async def ronda_de_potencias(olts):</span>
+<span class="ln">    sem_global = asyncio.Semaphore(SESIONES_TOTALES)</span>
+<span class="ln">    tareas = []</span>
+<span class="ln">    for olt in olts:</span>
+<span class="ln">        sem_olt = asyncio.Semaphore(SESIONES_POR_OLT)</span>
+<span class="ln">        for puerto in olt.puertos:</span>
+<span class="ln">            tareas.append(leer_puerto(olt.driver, puerto, sem_olt, sem_global))</span>
+<span class="ln">    return await asyncio.gather(*tareas, return_exceptions=True)</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Tres líneas hacen el trabajo. <code>async with sem_olt, sem_global</code> toma un lugar en cada semáforo antes de abrir la sesión y lo devuelve al salir, aunque haya un error. El orden importa: primero el turno en su OLT y después el lugar global, para que una tarea que espera a una OLT ocupada no retenga un lugar global que otra OLT libre podría usar. <code>asyncio.wait_for(..., timeout=30)</code> pone un tiempo máximo: una OLT que no contesta no puede dejar a una tarea esperando para siempre con un lugar tomado. Y <code>return_exceptions=True</code> hace que una OLT con problemas no cancele la ronda de las otras diecinueve: su error vuelve como un resultado más, se registra y se reintenta en la próxima ronda.</p><p>El colector del esqueleto del curso, en <code>gestor/colector.py</code>, es una versión más corta de la misma idea: tiene solo el semáforo por OLT, con <code>SESIONES_POR_OLT = 4</code> lugares por omisión (o los que pidas con <code>--concurrencia</code>), y como sus <i>drivers</i> de consola son síncronos, cada lectura corre en un hilo aparte mientras <code>asyncio</code> reparte el trabajo. El semáforo global es el paso siguiente cuando las OLT se cuentan por decenas.</p></div><figure class="fig fig-arquitectura" id="14-diagrama-2"><div class="lienzo"><svg viewBox="0 0 960 470" style="min-width:760px" role="img" aria-label="Dos semáforos entre el colector y las OLT: dentro del colector, una fila de tareas por OLT, una por puerto PON, y al final de cada fila el semáforo de esa OLT con dos lugares; luego el semáforo global de veinte lugares que comparten todas; a la derecha cuatro OLT, cada una con cuatro lugares de consola, dos ocupados por el colector y dos libres para el técnico y la cola de trabajos.">
+<defs><marker id="o14d2-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker></defs>
+<rect x="14" y="40" width="470" height="370" rx="12" class="d-sis"/>
+<text x="30" y="64" class="t t-b k-sis">Colector</text><text x="100" y="64" class="t t-s t-m">un hilo, un bucle de eventos, una tarea por puerto PON</text>
+<rect x="520" y="70" width="110" height="330" rx="10" class="c-tra"/>
+<text x="575" y="96" text-anchor="middle" class="t t-b k-tra">Semáforo</text><text x="575" y="112" text-anchor="middle" class="t t-b k-tra">global</text><text x="575" y="130" text-anchor="middle" class="t t-s">20 lugares</text>
+<rect x="538" y="150" width="14" height="14" rx="3" class="c-red"/>
+<rect x="558" y="150" width="14" height="14" rx="3" class="c-red"/>
+<rect x="578" y="150" width="14" height="14" rx="3" class="c-red"/>
+<rect x="598" y="150" width="14" height="14" rx="3" class="c-red"/>
+<rect x="538" y="172" width="14" height="14" rx="3" class="c-red"/>
+<rect x="558" y="172" width="14" height="14" rx="3" class="c-red"/>
+<rect x="578" y="172" width="14" height="14" rx="3" class="c-red"/>
+<rect x="598" y="172" width="14" height="14" rx="3" class="c-red"/>
+<rect x="538" y="194" width="14" height="14" rx="3" class="caja"/>
+<rect x="558" y="194" width="14" height="14" rx="3" class="caja"/>
+<rect x="578" y="194" width="14" height="14" rx="3" class="caja"/>
+<rect x="598" y="194" width="14" height="14" rx="3" class="caja"/>
+<rect x="538" y="216" width="14" height="14" rx="3" class="caja"/>
+<rect x="558" y="216" width="14" height="14" rx="3" class="caja"/>
+<rect x="578" y="216" width="14" height="14" rx="3" class="caja"/>
+<rect x="598" y="216" width="14" height="14" rx="3" class="caja"/>
+<rect x="538" y="238" width="14" height="14" rx="3" class="caja"/>
+<rect x="558" y="238" width="14" height="14" rx="3" class="caja"/>
+<rect x="578" y="238" width="14" height="14" rx="3" class="caja"/>
+<rect x="598" y="238" width="14" height="14" rx="3" class="caja"/>
+<text x="575" y="276" text-anchor="middle" class="t t-s">8 ocupados</text><text x="575" y="292" text-anchor="middle" class="t t-s t-m">protege la red</text><text x="575" y="306" text-anchor="middle" class="t t-s t-m">de gestión y</text><text x="575" y="320" text-anchor="middle" class="t t-s t-m">al propio gestor</text>
+<text x="30" y="92" class="t t-s t-mono">OLT-NORTE-1</text>
+<rect x="30" y="100" width="16" height="16" rx="3" class="caja"/>
+<rect x="52" y="100" width="16" height="16" rx="3" class="caja"/>
+<rect x="74" y="100" width="16" height="16" rx="3" class="caja"/>
+<rect x="96" y="100" width="16" height="16" rx="3" class="caja"/>
+<rect x="118" y="100" width="16" height="16" rx="3" class="caja"/>
+<rect x="140" y="100" width="16" height="16" rx="3" class="caja"/>
+<text x="166" y="113" class="t t-s t-m">esperan</text>
+<rect x="330" y="86" width="130" height="44" rx="8" class="c-red"/>
+<text x="395" y="102" text-anchor="middle" class="t t-s t-b k-red">semáforo de la OLT</text>
+<rect x="368" y="110" width="14" height="14" rx="3" class="c-red" style="stroke-width:2"/><rect x="390" y="110" width="14" height="14" rx="3" class="c-red" style="stroke-width:2"/><text x="410" y="122" class="t t-s">2 de 2</text>
+<line x1="300" y1="108" x2="326" y2="108" class="ln"/>
+<line x1="462" y1="108" x2="516" y2="108" class="ln s-red" style="stroke-width:2" marker-end="url(#o14d2-fl)"/>
+<line x1="632" y1="108" x2="676" y2="108" class="ln s-red" style="stroke-width:2" marker-end="url(#o14d2-fl)"/>
+<rect x="680" y="84" width="266" height="52" rx="8" class="caja"/>
+<text x="692" y="102" class="t t-b t-mono" style="font-size:12px">OLT-NORTE-1</text>
+<text x="692" y="124" class="t t-s t-m">4 sesiones de consola:</text>
+<rect x="838" y="92" width="14" height="14" rx="3" class="c-red"/>
+<rect x="858" y="92" width="14" height="14" rx="3" class="c-red"/>
+<rect x="878" y="92" width="14" height="14" rx="3" class="caja"/>
+<rect x="898" y="92" width="14" height="14" rx="3" class="caja"/>
+<text x="838" y="124" class="t t-s">2 colector</text>
+<text x="30" y="172" class="t t-s t-mono">OLT-NORTE-3</text>
+<rect x="30" y="180" width="16" height="16" rx="3" class="caja"/>
+<rect x="52" y="180" width="16" height="16" rx="3" class="caja"/>
+<rect x="74" y="180" width="16" height="16" rx="3" class="caja"/>
+<rect x="96" y="180" width="16" height="16" rx="3" class="caja"/>
+<text x="122" y="193" class="t t-s t-m">esperan</text>
+<rect x="330" y="166" width="130" height="44" rx="8" class="c-red"/>
+<text x="395" y="182" text-anchor="middle" class="t t-s t-b k-red">semáforo de la OLT</text>
+<rect x="368" y="190" width="14" height="14" rx="3" class="c-red" style="stroke-width:2"/><rect x="390" y="190" width="14" height="14" rx="3" class="c-red" style="stroke-width:2"/><text x="410" y="202" class="t t-s">2 de 2</text>
+<line x1="300" y1="188" x2="326" y2="188" class="ln"/>
+<line x1="462" y1="188" x2="516" y2="188" class="ln s-red" style="stroke-width:2" marker-end="url(#o14d2-fl)"/>
+<line x1="632" y1="188" x2="676" y2="188" class="ln s-red" style="stroke-width:2" marker-end="url(#o14d2-fl)"/>
+<rect x="680" y="164" width="266" height="52" rx="8" class="caja"/>
+<text x="692" y="182" class="t t-b t-mono" style="font-size:12px">OLT-NORTE-3</text>
+<text x="692" y="204" class="t t-s t-m">4 sesiones de consola:</text>
+<rect x="838" y="172" width="14" height="14" rx="3" class="c-red"/>
+<rect x="858" y="172" width="14" height="14" rx="3" class="c-red"/>
+<rect x="878" y="172" width="14" height="14" rx="3" class="caja"/>
+<rect x="898" y="172" width="14" height="14" rx="3" class="caja"/>
+<text x="838" y="204" class="t t-s">2 colector</text>
+<text x="30" y="252" class="t t-s t-mono">OLT-CENTRO-2</text>
+<rect x="30" y="260" width="16" height="16" rx="3" class="caja"/>
+<rect x="52" y="260" width="16" height="16" rx="3" class="caja"/>
+<rect x="74" y="260" width="16" height="16" rx="3" class="caja"/>
+<text x="100" y="273" class="t t-s t-m">esperan</text>
+<rect x="330" y="246" width="130" height="44" rx="8" class="c-red"/>
+<text x="395" y="262" text-anchor="middle" class="t t-s t-b k-red">semáforo de la OLT</text>
+<rect x="368" y="270" width="14" height="14" rx="3" class="c-red" style="stroke-width:2"/><rect x="390" y="270" width="14" height="14" rx="3" class="c-red" style="stroke-width:2"/><text x="410" y="282" class="t t-s">2 de 2</text>
+<line x1="300" y1="268" x2="326" y2="268" class="ln"/>
+<line x1="462" y1="268" x2="516" y2="268" class="ln s-red" style="stroke-width:2" marker-end="url(#o14d2-fl)"/>
+<line x1="632" y1="268" x2="676" y2="268" class="ln s-red" style="stroke-width:2" marker-end="url(#o14d2-fl)"/>
+<rect x="680" y="244" width="266" height="52" rx="8" class="caja"/>
+<text x="692" y="262" class="t t-b t-mono" style="font-size:12px">OLT-CENTRO-2</text>
+<text x="692" y="284" class="t t-s t-m">4 sesiones de consola:</text>
+<rect x="838" y="252" width="14" height="14" rx="3" class="c-red"/>
+<rect x="858" y="252" width="14" height="14" rx="3" class="c-red"/>
+<rect x="878" y="252" width="14" height="14" rx="3" class="caja"/>
+<rect x="898" y="252" width="14" height="14" rx="3" class="caja"/>
+<text x="838" y="284" class="t t-s">2 colector</text>
+<text x="30" y="332" class="t t-s t-mono">OLT-SUR-1</text>
+<rect x="30" y="340" width="16" height="16" rx="3" class="caja"/>
+<rect x="52" y="340" width="16" height="16" rx="3" class="caja"/>
+<rect x="74" y="340" width="16" height="16" rx="3" class="caja"/>
+<rect x="96" y="340" width="16" height="16" rx="3" class="caja"/>
+<rect x="118" y="340" width="16" height="16" rx="3" class="caja"/>
+<text x="144" y="353" class="t t-s t-m">esperan</text>
+<rect x="330" y="326" width="130" height="44" rx="8" class="c-red"/>
+<text x="395" y="342" text-anchor="middle" class="t t-s t-b k-red">semáforo de la OLT</text>
+<rect x="368" y="350" width="14" height="14" rx="3" class="c-red" style="stroke-width:2"/><rect x="390" y="350" width="14" height="14" rx="3" class="c-red" style="stroke-width:2"/><text x="410" y="362" class="t t-s">2 de 2</text>
+<line x1="300" y1="348" x2="326" y2="348" class="ln"/>
+<line x1="462" y1="348" x2="516" y2="348" class="ln s-red" style="stroke-width:2" marker-end="url(#o14d2-fl)"/>
+<line x1="632" y1="348" x2="676" y2="348" class="ln s-red" style="stroke-width:2" marker-end="url(#o14d2-fl)"/>
+<rect x="680" y="324" width="266" height="52" rx="8" class="caja"/>
+<text x="692" y="342" class="t t-b t-mono" style="font-size:12px">OLT-SUR-1</text>
+<text x="692" y="364" class="t t-s t-m">4 sesiones de consola:</text>
+<rect x="838" y="332" width="14" height="14" rx="3" class="c-red"/>
+<rect x="858" y="332" width="14" height="14" rx="3" class="c-red"/>
+<rect x="878" y="332" width="14" height="14" rx="3" class="caja"/>
+<rect x="898" y="332" width="14" height="14" rx="3" class="caja"/>
+<text x="838" y="364" class="t t-s">2 colector</text>
+<text x="30" y="438" class="t t-s"><tspan class="k-red t-b">■</tspan> ocupado por el colector   <tspan class="t-m">□ libre para el técnico y la cola</tspan></text>
+<text x="30" y="458" class="t t-s t-m">Primero el turno en su OLT, después un lugar global: una OLT lenta no retiene lugares que otra podría usar.</text>
+</svg></div><figcaption><b>Dos semáforos entre el colector y las OLT.</b> A la izquierda, dentro del colector, una fila de tareas por OLT (una tarea por puerto PON) y, al final de cada fila, el semáforo de esa OLT con dos lugares: dos tareas pasan y el resto espera su turno. En el medio, el semáforo global con veinte lugares, que comparten todas las OLT. A la derecha, cuatro OLT de ejemplo (<code>OLT-NORTE-1</code>, <code>OLT-NORTE-3</code>, <code>OLT-CENTRO-2</code> y <code>OLT-SUR-1</code>), cada una con sus cuatro lugares de consola: dos ocupados por el colector y dos libres para el técnico y para la cola de trabajos.</figcaption></figure><div class="prose"><p>El tiempo de una ronda depende de qué límite se llena primero. Con pocas sesiones por OLT manda la OLT más grande: 2.000 ONT leídas por consola a medio segundo cada una son 1.000 segundos; con dos sesiones, más de ocho minutos. Con un límite global bajo manda la suma de todas. Y si la ronda tarda más que el intervalo, el dato del tablero envejece sin que nadie lo note. Pruébalo.</p></div><div class="lab" id="14-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Planificador del colector</h3></div><p class="hint">Mueve el número de OLT, el intervalo de las potencias, las sesiones por OLT y la concurrencia total del colector, y elige si las potencias se leen por consola (ONT por ONT) o por SNMP (el puerto entero). Mira cuánto dura una ronda, qué tan viejo queda el dato del tablero y cómo sube la CPU de la tarjeta de control mientras la sondean. Busca la combinación que mantiene el dato al día con 500 OLT sin pasar del 70 % de CPU.</p><style>
+[id="14-lab-1"] .o14a-svg{min-width:520px;width:100%;height:auto;display:block;background:var(--card);border-radius:8px;font-family:var(--f-display)}
+[id="14-lab-1"] .o14a-svg .tx{fill:var(--muted);font-size:12px}
+[id="14-lab-1"] .o14a-svg .tb{fill:var(--ink);font-size:12px;font-weight:700}
+[id="14-lab-1"] .o14a-svg .eje{stroke:var(--line);stroke-width:1}
+[id="14-lab-1"] .o14a-svg .int{stroke:var(--muted);stroke-width:1.4;stroke-dasharray:3 4}
+[id="14-lab-1"] .o14a-svg .ronda{fill:var(--accent)}
+[id="14-lab-1"] .o14a-svg .ronda.tarde{fill:var(--warm)}
+[id="14-lab-1"] .o14a-svg .base{fill:var(--grid)}
+[id="14-lab-1"] .o14a-svg .col{fill:var(--accent)}
+[id="14-lab-1"] .o14a-svg .col.alta{fill:var(--warm)}
+[id="14-lab-1"] .o14a-svg .lim{stroke:var(--warm);stroke-width:2;stroke-dasharray:6 4}
+[id="14-lab-1"] .o14a-svg .ses{fill:var(--card);stroke:var(--line);stroke-width:1.4}
+[id="14-lab-1"] .o14a-svg .ses.col{fill:var(--accent);stroke:var(--accent)}
+[id="14-lab-1"] .o14a-svg .ses.rech{fill:var(--warm-soft);stroke:var(--warm)}
+[id="14-lab-1"] .o14a-svg .xr{fill:var(--warm);font-size:13px;font-weight:700}
+</style>
+<div class="opciones">
+  <label>Cómo se leen las potencias
+    <select id="o14a-met" aria-label="Método de lectura de potencias">
+      <option value="con">Consola, ONT por ONT (0,5 s por ONT)</option>
+      <option value="snmp">SNMP bulkwalk, el puerto entero (0,4 s por puerto)</option>
+    </select>
+  </label>
+</div>
+<div class="ctls">
+  <label class="ctl">OLT <output id="o14a-nv">20</output><input type="range" id="o14a-n" min="0" max="5" step="1" value="1" aria-label="Número de OLT"></label>
+  <label class="ctl">Intervalo de potencias <output id="o14a-iv">15 min</output><input type="range" id="o14a-i" min="0" max="4" step="1" value="2" aria-label="Intervalo entre rondas de potencias"></label>
+  <label class="ctl">Sesiones por OLT <output id="o14a-sv">2</output><input type="range" id="o14a-s" min="1" max="6" step="1" value="2" aria-label="Sesiones del colector por OLT"></label>
+  <label class="ctl">Concurrencia total <output id="o14a-gv">20</output><input type="range" id="o14a-g" min="0" max="8" step="1" value="3" aria-label="Sesiones a la vez en todo el colector"></label>
+</div>
+<div class="lab-desliza" style="overflow-x:auto"><svg class="o14a-svg" id="o14a-fig" viewBox="0 0 600 270" role="img" aria-label="Rondas del colector frente al intervalo, sesiones abiertas en una OLT y CPU de su tarjeta de control"></svg></div>
+<div class="readout texto" id="o14a-out" aria-live="polite"></div>
+<p class="hint">Modelo de ejemplo: cada OLT con 80 puertos PON y unas 2.080 ONT (las de Fibra Ejemplo en promedio), una OLT que acepta 4 sesiones de consola y una CPU que ya trabaja al 30 % por su cuenta. Los tiempos por lectura son del orden de los medidos con la OLT simulada.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Un colector con <code>asyncio</code> contra diez OLT simuladas</h3></div><p>Vas a levantar diez OLT simuladas de la marca A en tu computadora y a leer las potencias de todas con el colector del esqueleto, cambiando cuántas sesiones abre a la vez en cada OLT. Necesitas Python 3.11 o más nuevo y el proyecto del curso descomprimido (<a href="https://aaramirez.github.io/gestores-de-olt/gestor-olt-ejemplo.zip" target="_blank" rel="noopener">gestor-olt-ejemplo.zip</a>), con sus dependencias instaladas como dice su <code>README.md</code>. Todo corre en <code>127.0.0.1</code> y no toca ninguna red. Abre dos terminales en la carpeta <code>gestor-olt-ejemplo</code>: en la primera corre la flota de OLT, que queda encendida; en la segunda, el colector.</p><p>En la primera terminal, la flota:</p><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python -m olt_simulada.flota --cantidad 10 --ssh-desde 2301 --max-sesiones 4</code><button type="button" class="copiar">Copiar</button></div></div></div><p>En la segunda, con el entorno activado, la prueba de la solución, que lee los 80 puertos de la flota con 1, 4, 5 y 20 sesiones por OLT:</p><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python soluciones/cap14/colector_concurrencia.py --concurrencias 1 4 5 20</code><button type="button" class="copiar">Copiar</button></div></div></div><p>Y lo mismo con el colector del gestor, que guarda las potencias en el inventario:</p><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python -m gestor init --borrar --flota 10</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor colectar --grupo flota --olts 10 --concurrencia 1</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor colectar --grupo flota --olts 10 --concurrencia 4</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m gestor colectar --grupo flota --olts 10 --concurrencia 5</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>Lanza la flota y espera el mensaje «Flota lista»: diez OLT, de la <code>OLT-CENTRO-1</code> en el puerto 2301 a la <code>OLT-SUR-4</code> en el 2310, cada una con unas 200 ONT en 8 puertos y un máximo de cuatro sesiones de consola.</span></li><li><span>Corre la prueba de la solución y mira, para cada concurrencia, el tiempo total, las lecturas buenas y los errores.</span></li><li><span>Repite con el gestor. <code>init --borrar --flota 10</code> suma las diez OLT al inventario en el grupo <code>flota</code>, y <code>--grupo flota</code> hace que el colector lea solo esas (sin él, también intenta las dos OLT del curso). Abre <code>gestor/colector.py</code> y busca el semáforo por OLT y la constante <code>SESIONES_POR_OLT</code>, que vale 4: es el límite cuando no pasas <code>--concurrencia</code>.</span></li><li><span>Al terminar, detén la flota con Ctrl+C en la primera terminal.</span></li></ol><p><b>Qué observar:</b> con 1 sesión por OLT, el tiempo total es el de 8 lecturas seguidas en cada OLT (unos 4 s), aunque las diez OLT se leen a la vez; con 4, baja. Con 5 o 20, más de las 4 sesiones que acepta cada OLT, aparecen los errores <code>too many sessions (max 4)</code> y la mitad de las lecturas se pierde: el colector, sin quererlo, hace lo mismo que le hizo a la <code>OLT-NORTE-3</code>. El número exacto de segundos depende de tu computadora; la forma de la curva no.</p></div></section>
+<section><h2><i>Traps</i> y telemetría por suscripción: que la OLT avise</h2><div class="prose"><p>Sondear tiene un límite: una ONT que se cae a las 10:00:05 aparece en la ronda de las 10:01, y cada pregunta cuya respuesta es «todo igual» es CPU tirada. La alternativa es que la OLT avise.</p><p><b>Los <i>traps</i> de SNMP</b> son la forma más vieja y más común. Un <b><i>trap</b></i> (trampa, en el sentido de «aviso que salta») es un mensaje que la OLT manda por su cuenta, por <b>UDP</b> (<i>User Datagram Protocol</i>, protocolo de datagramas de usuario), al puerto 162 del colector, cuando pasa algo: una ONT que se cae, una que manda su último aviso por falta de energía, una nueva que aparece sin configurar, una tarjeta que falla. El <a href="04-snmp.html">capítulo 4</a> muestra cómo se reciben. Tienen dos debilidades:</p><ul><li><b>Pueden perderse.</b> UDP no confirma la entrega. Por eso el sondeo de estados cada minuto <b>no desaparece</b>: queda como respaldo.</li><li><b>Llegan en avalanchas.</b> Un corte de troncal tira las 64 ONT de un puerto en el mismo segundo: 64 <i>traps</i> juntos. El colector los encola y los procesa en lotes.</li></ul><p><b>La telemetría por suscripción</b> (<i>subscription-based telemetry</i>) es la forma moderna. En lugar de que el colector pregunte, abre una vez una <b>suscripción</b> (<i>subscription</i>): «mándame la potencia de todas las ONT cada quince minutos, y el estado de cada ONT apenas cambie». La OLT queda empujando datos por esa conexión abierta. Hay dos formas estándar de pedirlo:</p><ul><li><b>gNMI</b> (<i>gRPC Network Management Interface</i>, interfaz de gestión de red sobre gRPC), del proyecto <b>OpenConfig</b>. Viaja sobre <b>gRPC</b> (<i>gRPC Remote Procedure Calls</i>, un sistema de llamadas remotas creado por Google), con los datos codificados en un formato binario compacto. Su pedido <code>Subscribe</code> admite dos modos que importan aquí: <code>SAMPLE</code>, que manda el valor cada cierto intervalo, y <code>ON_CHANGE</code>, que lo manda solo cuando cambia.</li><li><b>YANG-Push</b>, las suscripciones de NETCONF, definidas en la <b><a href="https://www.rfc-editor.org/rfc/rfc8641" target="_blank" rel="noopener">RFC 8641</a></b> sobre la base de las notificaciones de la <a href="https://www.rfc-editor.org/rfc/rfc5277" target="_blank" rel="noopener">RFC 5277</a>. Hace lo mismo con los modelos <b>YANG</b> (<i>Yet Another Next Generation</i>, el lenguaje que describe los datos de un equipo, visto en el <a href="05-netconf-yang-y-apis.html">capítulo 5</a>): suscripciones periódicas o por cambio a una rama del modelo.</li></ul></div><figure class="fig fig-flujo" id="14-diagrama-3"><div class="lienzo"><svg viewBox="0 0 960 640" style="min-width:760px" role="img" aria-label="Tres formas de enterarse de que la ONT de Carmen se cayó. Sondeo: el colector pregunta el estado cada minuto; la ONT se apaga a las 10:00:05 y el colector lo ve recién en la pregunta de las 10:01. Trap: la OLT nota que la ONT dejó de transmitir y avisa en un segundo sin que nadie pregunte; el colector confirma con una lectura. Suscripción: el colector la abre una vez y la OLT manda muestras de potencia cada quince minutos y el cambio de estado apenas ocurre. A la derecha, la demora del aviso y el costo de cada forma.">
+<defs><marker id="o14d3-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker><marker id="o14d3-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-fis)"/></marker></defs>
+<rect x="60" y="14" width="180" height="50" rx="10" class="caja"/><text x="150" y="36" text-anchor="middle" class="t t-b">ONT de Carmen</text><text x="150" y="54" text-anchor="middle" class="t t-s t-m">0/5/3/5</text>
+<line x1="150" y1="64" x2="150" y2="600" class="vida"/>
+<rect x="320" y="14" width="180" height="50" rx="10" class="caja"/><text x="410" y="36" text-anchor="middle" class="t t-b">OLT-NORTE-1</text><text x="410" y="54" text-anchor="middle" class="t t-s t-m">marca A</text>
+<line x1="410" y1="64" x2="410" y2="600" class="vida"/>
+<rect x="580" y="14" width="180" height="50" rx="10" class="c-apl"/><text x="670" y="36" text-anchor="middle" class="t t-b">Colector</text><text x="670" y="54" text-anchor="middle" class="t t-s t-m">del gestor</text>
+<line x1="670" y1="64" x2="670" y2="600" class="vida"/>
+<text x="14" y="94" class="t t-xs t-b t-m">10:00:00</text>
+<line x1="670" y1="100" x2="412" y2="100" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#o14d3-apl)"/>
+<text x="422" y="93" class="t t-s">① get estado de 0/5/3/5</text>
+<line x1="410" y1="124" x2="668" y2="124" class="ln s-apl ln-d" style="stroke-width:2.2" marker-end="url(#o14d3-apl)"/>
+<text x="422" y="117" class="t t-s">«en línea»</text>
+<text x="150" y="160" text-anchor="middle" class="t t-b k-warm" style="font-size:16px">✕</text><text x="164" y="160" class="t t-s k-warm">10:00:05 se apaga</text>
+<text x="14" y="194" class="t t-xs t-b t-m">10:01:00</text>
+<line x1="670" y1="200" x2="412" y2="200" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#o14d3-apl)"/>
+<text x="422" y="193" class="t t-s">② get estado de 0/5/3/5</text>
+<line x1="410" y1="224" x2="668" y2="224" class="ln s-apl ln-d" style="stroke-width:2.2" marker-end="url(#o14d3-apl)"/>
+<text x="422" y="217" class="t t-s">③ «caída» · 55 s tarde</text>
+<path d="M790 84v152" class="ln s-apl" style="stroke-width:3"/><text x="802" y="100" class="t t-xs t-b k-apl">SONDEO</text><text x="802" y="116" class="t t-s">aviso: hasta 1 minuto</text><text x="802" y="131" class="t t-s t-m">una pregunta por minuto</text><text x="802" y="146" class="t t-s t-m">aunque nada cambie</text>
+<line x1="14" y1="252" x2="946" y2="252" class="ln ln-d"/>
+<line x1="150" y1="286" x2="408" y2="286" class="ln s-fis ln-d" style="stroke-width:2.2" marker-end="url(#o14d3-fis)"/>
+<text x="162" y="279" class="t t-s">sin ráfagas de subida</text>
+<line x1="410" y1="316" x2="668" y2="316" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#o14d3-apl)"/>
+<text x="422" y="309" class="t t-s">④ trap: ONT 0/5/3/5 caída · ~1 s</text>
+<line x1="670" y1="346" x2="412" y2="346" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#o14d3-apl)"/>
+<text x="422" y="339" class="t t-s">⑤ get estado: confirmar</text>
+<line x1="410" y1="368" x2="668" y2="368" class="ln s-apl ln-d" style="stroke-width:2.2" marker-end="url(#o14d3-apl)"/>
+<text x="422" y="361" class="t t-s">«caída»</text>
+<path d="M790 270v110" class="ln s-apl" style="stroke-width:3"/><text x="802" y="286" class="t t-xs t-b k-apl">TRAP</text><text x="802" y="302" class="t t-s">aviso: ~1 segundo</text><text x="802" y="317" class="t t-s t-m">cero preguntas, pero UDP:</text><text x="802" y="332" class="t t-s t-m">puede perderse</text>
+<line x1="14" y1="396" x2="946" y2="396" class="ln ln-d"/>
+<line x1="670" y1="430" x2="412" y2="430" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#o14d3-apl)"/>
+<text x="422" y="423" class="t t-s">⑥ suscribirse: potencias cada 15 min, estado al cambiar</text>
+<line x1="410" y1="454" x2="668" y2="454" class="ln s-apl ln-d" style="stroke-width:2.2" marker-end="url(#o14d3-apl)"/>
+<text x="422" y="447" class="t t-s">«aceptada»</text>
+<line x1="410" y1="494" x2="668" y2="494" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#o14d3-apl)"/>
+<text x="422" y="487" class="t t-s">⑦ muestra de potencias (SAMPLE) · 10:15</text>
+<line x1="410" y1="522" x2="668" y2="522" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#o14d3-apl)"/>
+<text x="422" y="515" class="t t-s">⑦ muestra de potencias (SAMPLE) · 10:30</text>
+<line x1="410" y1="562" x2="668" y2="562" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#o14d3-apl)"/>
+<text x="422" y="555" class="t t-s">⑧ cambio: 0/5/3/5 caída (ON_CHANGE) · ~1 s</text>
+<path d="M790 414v162" class="ln s-apl" style="stroke-width:3"/><text x="802" y="430" class="t t-xs t-b k-apl">SUSCRIPCIÓN</text><text x="802" y="446" class="t t-s">aviso: ~1 segundo</text><text x="802" y="461" class="t t-s t-m">una conexión abierta;</text><text x="802" y="476" class="t t-s t-m">pocas OLT la ofrecen</text>
+<text x="480" y="626" text-anchor="middle" class="t t-s t-m">Rosado: mensajes de gestión (SNMP, gNMI o NETCONF). Naranja: la luz que deja de llegar a la OLT. Punteado: respuestas.</text>
+</svg></div><figcaption><b>Tres formas de enterarse de que la ONT de Carmen se cayó.</b> Tres participantes: la ONT de Carmen (<code>0/5/3/5</code>), la <code>OLT-NORTE-1</code> y el colector; el tiempo corre hacia abajo. En el sondeo (① a ③), el colector pregunta el estado cada minuto y la OLT contesta «en línea» una y otra vez; a las 10:00:05 la ONT se apaga, y el colector recién lo ve en la pregunta de las 10:01. Con el <i>trap</i> (④ y ⑤), la OLT nota la caída y avisa en un segundo, sin que nadie pregunte; el colector confirma con una lectura. Con la suscripción (⑥ a ⑧), el colector la abre una sola vez y la OLT manda muestras de potencia cada quince minutos y el cambio de estado apenas ocurre. A la derecha, cuánto tarda el aviso y cuánto trabajo de la OLT cuesta cada forma.</figcaption></figure><div class="prose"><p>¿Por qué no se usa solo la suscripción? Porque <b>pocas OLT la ofrecen todavía</b>, y muchas solo para parte de sus datos. Decide la tabla de capacidades del <i>driver</i> (<a href="06-el-driver-por-marca.html">capítulo 6</a>): si el <i>driver</i> de una marca anunciara la capacidad <code>"suscripcion"</code>, el colector cambiaría el sondeo de potencias de esas OLT por una suscripción, y el resto del gestor recibiría los mismos datos por otro camino. Donde la OLT no avisa, el sondeo sigue siendo el único recurso. La telemetría de toda la red, con sus colectores dedicados y sus formatos, es tema de <a href="https://aaramirez.github.io/nms/temario.html" target="_blank" rel="noopener">«NMS»</a>.</p></div></section>
+<section><h2>Guardar las series de tiempo y no guardar de más</h2><div class="prose"><p>Cada lectura de potencia es un punto con tres datos: qué ONT, cuándo y cuánto. Una secuencia de puntos de la misma ONT es una <b>serie de tiempo</b> (<i>time series</i>), y es lo que permite ver lo que un número suelto no dice: que una ONT estaba en −21,4 dBm el mes pasado y hoy está en −24.</p><p>Fibra Ejemplo tiene unos cien mil clientes; con dos potencias por ONT (la que recibe la ONT y la que recibe la OLT), son unas 200.000 series. Cada quince minutos son 96 puntos por serie al día: <b>19,2 millones de puntos diarios</b>, unos 7.000 millones al año.</p><p>Por eso no van a las tablas del inventario del <a href="07-modelo-de-datos.html">capítulo 7</a>, sino a una <b>base de datos de series de tiempo</b> (<i>time series database</i>), hecha para escribir muchos puntos seguidos y leer rangos de tiempo: Prometheus, InfluxDB o TimescaleDB son ejemplos públicos del mercado. Comprimen muy bien, pero lo mejor es guardar solo lo que alguien va a mirar.</p><p><b>Retención por escalones.</b> El dato crudo de cada quince minutos sirve para mirar el último mes con detalle. Para ver un año alcanza con un resumen diario de cada ONT: la potencia mínima, la media y la máxima del día. El gestor guarda el crudo 30 días y el resumen diario tres años; un trabajo nocturno calcula los resúmenes y borra lo vencido. A eso se le llama <b>submuestreo</b> (<i>downsampling</i>) y <b>retención</b> (<i>retention</i>).</p><p><b>Los estados, como cambios.</b> El estado de cada ONT se lee cada minuto, pero guardar «en línea, en línea, en línea» 1.440 veces al día por ONT son 144 millones de filas diarias que dicen lo mismo. El colector compara cada lectura con la anterior y guarda solo <b>los cambios</b>: «a las 10:00:05 la ONT <code>0/5/3/5</code> pasó a caída; a las 10:42:10 volvió». Unos pocos miles de eventos al día en toda la red, y con ellos se reconstruye todo lo demás: cuánto estuvo caída, cuántas veces en el mes.</p><p><b>Ojo con las etiquetas.</b> Cada combinación distinta de etiquetas es una serie. La OLT, el puerto y el número de ONT están bien; agregar el plan, que cambia, crea series nuevas cada vez. A la cantidad de series distintas se le dice <b>cardinalidad</b> (<i>cardinality</i>), y es la causa más común de una base de series lenta. La relación entre la ONT y su cliente vive en el inventario.</p></div><figure class="fig fig-comparacion" id="14-diagrama-4"><div class="lienzo"><svg viewBox="0 0 960 360" style="min-width:740px" role="img" aria-label="Lo que llega al colector y lo que se guarda, en un día de Fibra Ejemplo, en escala logarítmica: estados de ONT, 144 millones de lecturas llegan y se guardan unos 5.000 cambios; potencias, 19,2 millones de puntos por día que se guardan crudos 30 días, unos 1,2 GB; resumen diario de mínima, media y máxima, 600.000 puntos por día que se guardan 3 años, unos 1,3 GB.">
+<line x1="250.0" y1="50" x2="250.0" y2="300" class="vida"/>
+<text x="250.0" y="40" text-anchor="middle" class="t t-s t-m">mil</text>
+<line x1="335.0" y1="50" x2="335.0" y2="300" class="vida"/>
+<text x="335.0" y="40" text-anchor="middle" class="t t-s t-m">10 mil</text>
+<line x1="420.0" y1="50" x2="420.0" y2="300" class="vida"/>
+<text x="420.0" y="40" text-anchor="middle" class="t t-s t-m">100 mil</text>
+<line x1="505.0" y1="50" x2="505.0" y2="300" class="vida"/>
+<text x="505.0" y="40" text-anchor="middle" class="t t-s t-m">1 millón</text>
+<line x1="590.0" y1="50" x2="590.0" y2="300" class="vida"/>
+<text x="590.0" y="40" text-anchor="middle" class="t t-s t-m">10 millones</text>
+<line x1="675.0" y1="50" x2="675.0" y2="300" class="vida"/>
+<text x="675.0" y="40" text-anchor="middle" class="t t-s t-m">100 millones</text>
+<line x1="760.0" y1="50" x2="760.0" y2="300" class="vida"/>
+<text x="760.0" y="40" text-anchor="middle" class="t t-s t-m">mil millones</text>
+<text x="790" y="40" class="t t-xs t-b t-m">CUÁNTO SE GUARDA</text>
+<text x="20" y="74" class="t t-xs t-b k-red">ESTADOS DE LAS ONT</text>
+<text x="20" y="98" class="t t-b">Lecturas que llegan</text><text x="20" y="114" class="t t-s t-m">100 mil ONT × 1.440 al día</text>
+<rect x="250" y="86" width="438.4608118280962" height="26" rx="4" class="c-red"/>
+<text x="680.4608118280962" y="104" text-anchor="end" class="t t-s t-b">144 millones</text>
+<text x="790" y="98" class="t t-s">nada: se comparan</text><text x="790" y="114" class="t t-s t-m">con la anterior</text>
+<text x="20" y="146" class="t t-b">Cambios que se guardan</text><text x="20" y="162" class="t t-s t-m">caídas y vueltas</text>
+<rect x="250" y="134" width="59.41245036856162" height="26" rx="4" class="c-red"/>
+<text x="317.4124503685616" y="152"  class="t t-s t-b">~5.000</text>
+<text x="790" y="146" class="t t-s">como eventos,</text><text x="790" y="162" class="t t-s t-m">para siempre</text>
+<text x="20" y="194" class="t t-xs t-b k-fis">POTENCIAS</text>
+<text x="20" y="218" class="t t-b">Puntos crudos</text><text x="20" y="234" class="t t-s t-m">200 mil series × 96 al día</text>
+<rect x="250" y="206" width="364.0806044398016" height="26" rx="4" class="c-fis"/>
+<text x="622.0806044398016" y="224"  class="t t-s t-b">19,2 millones</text>
+<text x="790" y="218" class="t t-s">30 días:</text><text x="790" y="234" class="t t-s t-m">576 M puntos ≈ 1,2 GB</text>
+<text x="20" y="266" class="t t-b">Resumen diario</text><text x="20" y="282" class="t t-s t-m">mín., media y máx. por serie</text>
+<rect x="250" y="254" width="236.14285628260973" height="26" rx="4" class="c-fis"/>
+<text x="494.1428562826097" y="272"  class="t t-s t-b">600 mil</text>
+<text x="790" y="266" class="t t-s">3 años:</text><text x="790" y="282" class="t t-s t-m">657 M puntos ≈ 1,3 GB</text>
+<text x="480" y="340" text-anchor="middle" class="t t-s t-m">Cifras por día. Cada línea vertical es diez veces la anterior. Bytes con una compresión típica de unos 2 bytes por punto.</text>
+</svg></div><figcaption><b>Lo que llega al colector y lo que se guarda.</b> Barras horizontales en escala logarítmica (cada marca del eje es diez veces la anterior), con cifras de un día de Fibra Ejemplo. Arriba, los estados: 144 millones de lecturas al día llegan, pero solo se guardan unos miles de cambios. Abajo, las potencias: 19,2 millones de puntos al día se guardan crudos durante 30 días; al pasar al resumen diario quedan 600.000 puntos por día (mínima, media y máxima de 200.000 series), que se guardan tres años. A la derecha, cuánto ocupa cada escalón con una compresión típica de unos 2 bytes por punto.</figcaption></figure></section>
+<section><h2>Del dato a la alarma útil</h2><div class="prose"><p>Un número guardado no sirve hasta que una regla lo mira. El gestor convierte sus datos en <b>alarmas</b> (<i>alarms</i>): avisos con una severidad, un objeto afectado (la ONT <code>0/5/3/5</code>, un puerto) y un estado (activa o despejada).</p><p>Qué umbral elegir para la potencia, y para qué sirven la <b>persistencia</b> (que el valor se quede varias lecturas bajo el umbral antes de avisar) y la <b>histéresis</b> (que la alarma se despeje recién cuando el valor vuelve con holgura), está explicado a fondo en el capítulo de <a href="https://aaramirez.github.io/olt/11-vigilar-la-olt.html" target="_blank" rel="noopener">vigilar la OLT del curso «OLT»</a>. Fibra Ejemplo usa sus números: con la ventana de −8 a −27 dBm de la ONT clase B+, advertencia a −25 dBm con dos lecturas seguidas y despeje por encima de −24. Aquí importa dónde vive eso en el gestor.</p></div><figure class="fig fig-esquema" id="14-diagrama-5"><div class="lienzo"><svg viewBox="0 0 960 400" style="min-width:760px" role="img" aria-label="La misma ONT, dos reglas de alarma: una curva de potencia de 24 horas que oscila alrededor de −25 dBm, con el umbral de advertencia en −25 y el de despeje en −24. La regla ingenua levanta 5 alarmas en el día; la regla con persistencia de dos lecturas e histéresis de 1 dB levanta una sola. A la derecha, la regla de tendencia: una ONT que bajó de −21,4 a −23,6 dBm en siete días dispara un aviso aunque siga lejos del umbral.">
+<line x1="110" y1="60.0" x2="620" y2="60.0" class="vida"/><text x="102" y="64.0" text-anchor="end" class="t t-s t-m">−23</text>
+<line x1="110" y1="100.0" x2="620" y2="100.0" class="vida"/><text x="102" y="104.0" text-anchor="end" class="t t-s t-m">−24</text>
+<line x1="110" y1="140.0" x2="620" y2="140.0" class="vida"/><text x="102" y="144.0" text-anchor="end" class="t t-s t-m">−25</text>
+<line x1="110" y1="180.0" x2="620" y2="180.0" class="vida"/><text x="102" y="184.0" text-anchor="end" class="t t-s t-m">−26</text>
+<line x1="110" y1="220.0" x2="620" y2="220.0" class="vida"/><text x="102" y="224.0" text-anchor="end" class="t t-s t-m">−27</text>
+<text x="102" y="44" text-anchor="end" class="t t-s t-m">dBm</text>
+<line x1="110" y1="140.0" x2="620" y2="140.0" class="ln s-warm" style="stroke-width:1.6"/><text x="626" y="144.0" class="t t-s k-warm">advertencia</text>
+<line x1="110" y1="100.0" x2="620" y2="100.0" class="ln s-enl ln-d" style="stroke-width:1.6"/><text x="626" y="104.0" class="t t-s k-enl">despeje</text>
+<polyline points="110.0,119.7 115.3,111.7 120.6,111.4 125.9,129.0 131.2,126.5 136.6,117.1 141.9,112.3 147.2,114.7 152.5,130.7 157.8,148.0 163.1,117.9 168.4,112.1 173.8,117.6 179.1,124.2 184.4,127.7 189.7,114.6 195.0,107.5 200.3,114.8 205.6,127.1 210.9,123.2 216.2,148.0 221.6,114.1 226.9,117.8 232.2,130.0 237.5,123.6 242.8,112.8 248.1,113.0 253.4,148.0 258.8,130.7 264.1,117.2 269.4,107.0 274.7,114.1 280.0,124.4 285.3,131.0 290.6,120.1 295.9,110.8 301.2,116.3 306.6,128.7 311.9,139.8 317.2,147.2 322.5,166.4 327.8,164.5 333.1,150.0 338.4,142.0 343.8,145.1 349.1,149.3 354.4,160.1 359.7,162.3 365.0,160.3 370.3,154.6 375.6,139.2 380.9,146.4 386.2,151.0 391.6,158.1 396.9,169.3 402.2,162.4 407.5,156.8 412.8,142.1 418.1,140.2 423.4,149.7 428.8,157.1 434.1,167.8 439.4,160.3 444.7,151.3 450.0,142.8 455.3,143.3 460.6,147.3 465.9,156.6 471.2,166.2 476.6,160.4 481.9,156.2 487.2,141.5 492.5,152.6 497.8,133.3 503.1,118.9 508.4,108.1 513.8,87.7 519.1,82.4 524.4,91.5 529.7,93.0 535.0,99.2 540.3,97.5 545.6,92.4 550.9,81.6 556.2,89.2 561.6,93.5 566.9,96.6 572.2,91.4 577.5,93.8 582.8,85.3 588.1,84.2 593.4,85.7 598.8,91.6 604.1,92.2 609.4,93.6 614.7,86.7" class="ln s-red" style="stroke-width:2"/>
+<text x="110.0" y="238" text-anchor="middle" class="t t-s t-m">00:00</text>
+<text x="237.5" y="238" text-anchor="middle" class="t t-s t-m">06:00</text>
+<text x="365.0" y="238" text-anchor="middle" class="t t-s t-m">12:00</text>
+<text x="492.5" y="238" text-anchor="middle" class="t t-s t-m">18:00</text>
+<text x="620.0" y="238" text-anchor="middle" class="t t-s t-m">24:00</text>
+<text x="20" y="276" class="t t-b">Ingenua</text><text x="20" y="292" class="t t-s t-m">cruza y avisa</text>
+<line x1="110" y1="280" x2="620" y2="280" class="ln"/>
+<rect x="157.8125" y="270" width="5.3125" height="20" rx="2" class="c-apl"/>
+<rect x="216.25" y="270" width="5.3125" height="20" rx="2" class="c-apl"/>
+<rect x="253.4375" y="270" width="5.3125" height="20" rx="2" class="c-apl"/>
+<rect x="317.1875" y="270" width="58.4375" height="20" rx="2" class="c-apl"/>
+<rect x="380.9375" y="270" width="116.875" height="20" rx="2" class="c-apl"/>
+<text x="626" y="285" class="t t-s t-b k-apl">5 alarmas</text>
+<text x="20" y="336" class="t t-b">Persistencia</text><text x="20" y="352" class="t t-s t-m">e histéresis</text>
+<line x1="110" y1="340" x2="620" y2="340" class="ln"/>
+<rect x="322.5" y="330" width="191.25" height="20" rx="2" class="c-enl"/>
+<text x="626" y="345" class="t t-s t-b k-enl">1 alarma</text>
+<rect x="720" y="40" width="226" height="250" rx="10" class="caja"/>
+<text x="734" y="62" class="t t-b">Tendencia</text><text x="734" y="78" class="t t-s t-m">otra ONT, última semana</text>
+<line x1="744" y1="100.0" x2="930" y2="100.0" class="vida"/><text x="930" y="97.0" text-anchor="end" class="t t-s t-m">−21</text>
+<line x1="744" y1="160.0" x2="930" y2="160.0" class="vida"/><text x="930" y="157.0" text-anchor="end" class="t t-s t-m">−23</text>
+<line x1="744" y1="220.0" x2="930" y2="220.0" class="vida"/><text x="930" y="217.0" text-anchor="end" class="t t-s t-m">−25</text>
+<line x1="744" y1="220.0" x2="930" y2="220.0" class="ln s-warm" style="stroke-width:1.4"/>
+<polyline points="744.0,112.0 770.6,115.0 797.1,121.0 823.7,133.0 850.3,148.0 876.9,160.0 903.4,169.0 930.0,178.0" class="ln s-red" style="stroke-width:2"/>
+<text x="734" y="250.0" class="t t-s">−2,2 dB en 7 días:</text><text x="734" y="266.0" class="t t-s t-b k-warm">aviso, aunque siga</text><text x="734" y="282.0" class="t t-s t-b k-warm">arriba de −25</text>
+<text x="480" y="388" text-anchor="middle" class="t t-s t-m">Una lectura cada 15 minutos. Las franjas de abajo muestran cuándo está activa la alarma con cada regla.</text>
+</svg></div><figcaption><b>La misma ONT, dos reglas de alarma.</b> Una curva de potencia de 24 horas de una ONT que oscila alrededor de −25 dBm, con la línea del umbral de advertencia a −25 y la de despeje a −24. Arriba, la regla ingenua (avisa cada vez que cruza −25 y despeja cada vez que vuelve): cinco alarmas en el día, cinco avisos al NOC. Abajo, la regla con persistencia de dos lecturas e histéresis de 1 dB: una sola alarma, que se despeja cuando la potencia vuelve de verdad. A la derecha, una tercera regla, la de tendencia, que mira la pendiente de la última semana: avisa aunque la ONT todavía esté lejos del umbral.</figcaption></figure><div class="prose"><p>Tres tipos de regla viven en el gestor:</p><ul><li><b>Umbral sobre el último valor</b>, con persistencia e histéresis: la potencia de una ONT bajo −25 dBm, la CPU de una tarjeta de control sobre el 80 %.</li><li><b>Tendencia</b>, que solo es posible con la serie guardada: «perdió más de 2 dB en siete días». Encuentra la fibra que se está degradando antes de que cruce ningún umbral.</li><li><b>Comparación con las vecinas</b>: si todas las ONT de un puerto bajan juntas, el problema no está en ninguna casa; está antes del primer splitter, en la fibra troncal o en el armario. Una sola alarma del puerto vale más que treinta de ONT. Cómo se lee la planta para encontrar la falla es tema del curso <a href="https://aaramirez.github.io/gpon/temario.html" target="_blank" rel="noopener">«GPON»</a>.</li></ul><p>Queda el problema de las <b>alarmas que se repiten</b>: un corte de troncal genera un <i>trap</i> por ONT, uno del puerto y, después, las lecturas del sondeo que confirman lo mismo. El gestor <b>deduplica</b> (una alarma ya activa con la misma causa no se crea otra vez: suma un contador) y <b>agrupa lo evidente</b>: las 64 ONT cuelgan del mismo puerto, así que manda una alarma del puerto con la lista adentro.</p><p>Lo que no hace es juntarla con la del router de agregación, la del BNG o el <i>ticket</i> de atención. Esa <b>correlación de toda la red</b> es del NMS: el gestor le entrega sus alarmas ya limpias, por <i>trap</i>, Syslog o API. Las alarmas de toda la red, su correlación y la guardia están en <a href="https://aaramirez.github.io/nms/temario.html" target="_blank" rel="noopener">«NMS»</a>.</p><p>Para ver todo junto, mira el tablero que el colector alimenta: las 512 casas de Las Acacias, con la potencia de cada ONT y su historia del último mes. Uno de los ocho puertos tiene un problema que ningún umbral ha detectado todavía.</p></div><div class="lab" id="14-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Tablero de potencias de Las Acacias</h3></div><p class="hint">Cada cuadro es una casa: gris si no tiene servicio, de color según la potencia que recibe su ONT si lo tiene. Elige el año (el primero, con el 40 % de las casas conectadas, o el tercero, con el 60 %) y la vista: la potencia actual o el cambio de las últimas dos semanas. Toca una casa para ver su historia de 30 días junto a la media de su puerto. Encuentra el puerto cuya fibra se está degradando, y distingue esa casa que está baja pero estable de las que están bajando.</p><style>
+[id="14-lab-2"] .o14b-svg{width:100%;height:auto;display:block;background:var(--card);border-radius:8px;font-family:var(--f-display)}
+[id="14-lab-2"] .o14b-mapa{min-width:640px}
+[id="14-lab-2"] .o14b-hist{min-width:480px}
+[id="14-lab-2"] .o14b-svg .tx{fill:var(--muted);font-size:12px}
+[id="14-lab-2"] .o14b-svg .tb{fill:var(--ink);font-size:12px;font-weight:700}
+[id="14-lab-2"] .o14b-svg .tm{fill:var(--ink);font:600 12px var(--f-mono)}
+[id="14-lab-2"] .o14b-svg .c{cursor:pointer}
+[id="14-lab-2"] .o14b-svg .v0{fill:var(--grid)}
+[id="14-lab-2"] .o14b-svg .v1{fill:var(--good)}
+[id="14-lab-2"] .o14b-svg .v2{fill:var(--accent)}
+[id="14-lab-2"] .o14b-svg .v3{fill:var(--warm);opacity:.5}
+[id="14-lab-2"] .o14b-svg .v4{fill:var(--warm)}
+[id="14-lab-2"] .o14b-svg .d1{fill:var(--good);opacity:.35}
+[id="14-lab-2"] .o14b-svg .d2{fill:var(--warm);opacity:.35}
+[id="14-lab-2"] .o14b-svg .d3{fill:var(--warm);opacity:.65}
+[id="14-lab-2"] .o14b-svg .d4{fill:var(--warm)}
+[id="14-lab-2"] .o14b-svg .sel{stroke:var(--ink);stroke-width:2.2}
+[id="14-lab-2"] .o14b-svg .eje{stroke:var(--line);stroke-width:1}
+[id="14-lab-2"] .o14b-svg .um{stroke:var(--warm);stroke-width:1.6;stroke-dasharray:6 4}
+[id="14-lab-2"] .o14b-svg .lcasa{stroke:var(--accent);stroke-width:2.4;fill:none}
+[id="14-lab-2"] .o14b-svg .lpto{stroke:var(--muted);stroke-width:1.6;fill:none;stroke-dasharray:4 3}
+[id="14-lab-2"] .o14b-ley i.v0{background:var(--grid)} [id="14-lab-2"] .o14b-ley i.v1{background:var(--good)}
+[id="14-lab-2"] .o14b-ley i.v2{background:var(--accent)} [id="14-lab-2"] .o14b-ley i.v3{background:var(--warm);opacity:.5}
+[id="14-lab-2"] .o14b-ley i.v4{background:var(--warm)}
+[id="14-lab-2"] .o14b-ley i.d1{background:var(--good);opacity:.35} [id="14-lab-2"] .o14b-ley i.d2{background:var(--warm);opacity:.35}
+[id="14-lab-2"] .o14b-ley i.d3{background:var(--warm);opacity:.65} [id="14-lab-2"] .o14b-ley i.d4{background:var(--warm)}
+[id="14-lab-2"] .o14b-casa{font:500 .92rem var(--f-display);padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);width:100%}
+</style>
+<div class="opciones">
+  <label>Año del barrio
+    <select id="o14b-anio" aria-label="Año del barrio">
+      <option value="1">Año 1: 40 % de las casas</option>
+      <option value="3">Año 3: 60 % de las casas</option>
+    </select>
+  </label>
+  <label>Vista
+    <select id="o14b-vista" aria-label="Qué muestra el mapa">
+      <option value="pot">Potencia actual en la ONT</option>
+      <option value="del">Cambio en las últimas dos semanas</option>
+    </select>
+  </label>
+  <label>Ir a una casa (1 a 512)
+    <input type="number" class="o14b-casa" id="o14b-num" min="1" max="512" value="214" aria-label="Número de casa">
+  </label>
+</div>
+<div class="legend o14b-ley" id="o14b-ley"></div>
+<div class="lab-desliza" style="overflow-x:auto"><svg class="o14b-svg o14b-mapa" id="o14b-mapa" viewBox="0 0 700 196" role="img" aria-label="Mapa de las 512 casas de Las Acacias: una fila por puerto PON de la tarjeta 5, 64 casas por fila en cuatro manzanas de 16"></svg></div>
+<div class="lab-desliza" style="overflow-x:auto"><svg class="o14b-svg o14b-hist" id="o14b-hist" viewBox="0 0 600 190" role="img" aria-label="Historia de 30 días de la casa elegida junto a la media de su puerto"></svg></div>
+<div class="readout texto" id="o14b-out" aria-live="polite"></div>
+<p class="hint">Datos de ejemplo: una lectura diaria (la media del día) por ONT durante 30 días. Toca un cuadro del mapa o escribe el número de una casa. Rango de la ONT clase B+: −8 a −27 dBm; advertencia del gestor: −25 dBm.</p></div><div class="caso"><b>Un caso real</b><p>Un operador FTTH de la región conectó su primer monitoreo a las OLT con la configuración por defecto: recorrer por SNMP todas las tablas del fabricante cada cinco minutos. Cuando los puertos se llenaron, las OLT más cargadas tardaban minutos en mostrar las ONT nuevas y los técnicos esperaban en la casa. La mayor parte de la CPU de la tarjeta de control se iba en tablas que nadie miraba. Con un calendario de solo las columnas útiles, potencias cada quince minutos, horarios repartidos y un límite de sesiones por equipo, las ONT nuevas volvieron a aparecer en segundos.</p></div><div class="ml"><b>En la práctica</b><p>Para el NOC y atención, lo más visible del colector es la <b>hora del dato</b>. Un tablero que muestra «−21,4 dBm» sin decir cuándo se leyó invita a decidir con un dato de hace una hora. Conviene pedir que cada valor lleve su hora, que un dato viejo se vea distinto y que haya un botón de lectura nueva con límite por usuario. Para quien planifica la red, lo más útil es la serie de cada puerto, que dice qué fibras se degradan antes de que llamen los clientes.</p></div><div class="prose"><p>Con el calendario, los dos semáforos, los <i>traps</i> y la retención por escalones, la <code>OLT-NORTE-3</code> volvió a contestar en milisegundos y Jorge pudo entrar a su consola sin pedirle permiso a nadie. La idea con la que termina el capítulo es la que Valentina dejó escrita al principio de <code>colector.py</code>: <b>se pregunta lo justo, cada lo justo y a pocas puertas por OLT; lo urgente lo avisa la OLT.</b></p></div><div class="quiz"><h3>Pruébate</h3><details><summary>¿Por qué leer las potencias de todas las ONT cada minuto es mala idea, si un corte de fibra hay que verlo rápido?</summary><p>Porque la potencia cambia en días y leerla cuesta mucho a la CPU de la tarjeta de control (la OLT tiene que pedírsela a cada ONT por OMCI). Un corte se detecta con el estado de la ONT y con los <i>traps</i>, que son baratos y llegan en segundos, no con la potencia.</p></details><details><summary>¿Para qué sirven los dos semáforos del colector?</summary><p>El de cada OLT limita las sesiones abiertas contra esa OLT, para no saturar su CPU ni ocupar las sesiones que necesitan el técnico y la cola de trabajos; el global limita el total del colector, para proteger su red de gestión y sus propios recursos.</p></details><details><summary>Una OLT tiene 2.000 ONT y leer cada una por consola cuesta medio segundo. Con dos sesiones, ¿alcanza un intervalo de cinco minutos para las potencias?</summary><p>No. Son 1.000 segundos de trabajo; con dos sesiones, unos 500 segundos, más de ocho minutos. La ronda nunca terminaría a tiempo: hay que leer por puerto (por ejemplo, con SNMP), agregar sesiones si la OLT las aguanta o alargar el intervalo.</p></details><details><summary>Si la OLT manda <i>traps</i> cuando una ONT se cae, ¿por qué se sigue sondeando el estado cada minuto?</summary><p>Porque los <i>traps</i> viajan por UDP y pueden perderse sin que nadie lo note; el sondeo es el respaldo que atrapa lo que el <i>trap</i> no contó.</p></details><details><summary>¿Por qué el estado de las ONT se guarda como cambios y no como cada lectura?</summary><p>Porque casi todas las lecturas repiten lo mismo; guardar solo las transiciones reduce millones de filas diarias a unos miles de eventos y permite reconstruir igual cuánto estuvo caída cada ONT.</p></details><details><summary>Todas las ONT de un puerto pierden 3 dB en dos semanas. ¿Dónde está el problema más probable y qué alarma conviene?</summary><p>Antes del primer splitter, en la fibra o los conectores que comparten todas (troncal, ODF o armario), no en las casas. Conviene una sola alarma del puerto, de tendencia, en lugar de una por ONT.</p></details></div><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es un dBm y por qué una diferencia de 3 dB equivale a la mitad de la potencia?<small>Pista: busca «decibelio referido a un milivatio» y «escala logarítmica».</small></li><li>¿Qué es el GIL de Python y por qué no afecta a un colector escrito con <code>asyncio</code>, pero sí a uno que hace cálculos pesados?<small>Pista: busca «Global Interpreter Lock I/O bound vs CPU bound».</small></li><li>¿Qué son los Protocol Buffers y por qué gNMI los prefiere a XML o JSON para mandar telemetría?<small>Pista: busca «protobuf encoding varint».</small></li><li>¿Cómo comprime una base de datos de series de tiempo valores que cambian poco, como la potencia de una ONT?<small>Pista: busca «Gorilla compression delta-of-delta XOR».</small></li><li>Si un dato cambia de verdad en minutos, ¿cada cuánto hay que leerlo para no perderse esa variación?<small>Pista: busca «teorema de muestreo de Nyquist».</small></li></ol></div><div class="vids"><span>Para saber más</span><a class="vid" href="https://docs.python.org/3/library/asyncio-sync.html" target="_blank" rel="noopener">Primitivas de sincronización de asyncio: Semaphore y compañía (documentación de Python, inglés) <small>referencia</small></a><a class="vid" href="https://openconfig.net/docs/gnmi/gnmi-specification/" target="_blank" rel="noopener">Especificación de gNMI, con los modos de suscripción SAMPLE y ON_CHANGE (OpenConfig, inglés) <small>norma</small></a><a class="vid" href="https://www.rfc-editor.org/rfc/rfc8641" target="_blank" rel="noopener">RFC 8641: Subscription to YANG Notifications for Datastore Updates, YANG-Push (inglés) <small>norma</small></a><a class="vid" href="https://prometheus.io/docs/prometheus/latest/storage/" target="_blank" rel="noopener">Almacenamiento y retención en Prometheus (inglés) <small>referencia</small></a><a class="vid" href="https://aaramirez.github.io/telco/27-gestion-de-red.html" target="_blank" rel="noopener">Gestión de red: vigilar, configurar y medir miles de equipos, capítulo 27 de Cómo funciona un telco <small>lectura</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const $=s=>document.querySelector(s);
+  const NS=[10,20,48,100,200,500], IS=[5,10,15,30,60], GS=[1,5,10,20,50,100,200,500,1000];
+  const ONT=2080, PUERTOS=80, MAXSES=4, BASE=30;
+  const f=(x,d)=>x.toLocaleString('es',{maximumFractionDigits:d||0});
+  const dur=s=>s<90?f(s)+' s':s<5400?f(s/60,s<600?1:0)+' min':f(s/3600,1)+' h';
+  function calc(){
+    const met=$('#o14a-met').value, N=NS[+$('#o14a-n').value], I=IS[+$('#o14a-i').value]*60,
+          s=+$('#o14a-s').value, G=GS[+$('#o14a-g').value];
+    $('#o14a-nv').textContent=f(N);$('#o14a-iv').textContent=f(I/60)+' min';$('#o14a-sv').textContent=s;$('#o14a-gv').textContent=f(G);
+    const W=met==='con'?ONT*0.5:PUERTOS*0.4;            // segundos de trabajo por OLT
+    const sEf=met==='con'?Math.min(s,MAXSES):s;          // la consola rechaza las sesiones de más
+    const rech=met==='con'?Math.max(0,s-MAXSES):0;
+    const carriles=Math.min(G,N*sEf);
+    const T=Math.max(W/sEf,N*W/carriles);               // duración de una ronda
+    const costo=met==='con'?16:9;
+    const cpu=Math.min(100,BASE+sEf*costo);
+    const ocupada=Math.min(1,(W/sEf)/Math.max(I,T));
+    const alcanza=T<=I;
+    // dibujo
+    const span=Math.max(2*I,T+I)*1.05, X=t=>20+t/span*560;
+    let h='<text x="20" y="18" class="tb">Rondas de potencias</text><text x="580" y="18" text-anchor="end" class="tx">'+(alcanza?'cada ronda termina antes de la siguiente':'la ronda no alcanza: la siguiente empieza tarde')+'</text>';
+    h+='<line x1="20" y1="66" x2="580" y2="66" class="eje"/>';
+    for(let t=0;t<=span;t+=I){h+='<line x1="'+X(t)+'" y1="28" x2="'+X(t)+'" y2="70" class="int"/><text x="'+X(t)+'" y="84" text-anchor="middle" class="tx">'+dur(t)+'</text>';}
+    let ini=0,k=0;
+    while(ini<span&&k<40){const fin=ini+T;h+='<rect x="'+X(ini)+'" y="36" width="'+Math.max(2,X(Math.min(fin,span))-X(ini))+'" height="22" rx="3" class="ronda'+(k>0&&ini>k*I+1?' tarde':'')+'"/>';k++;ini=Math.max(k*I,fin);}
+    // sesiones
+    h+='<text x="20" y="118" class="tb">Sesiones de consola en una OLT</text>';
+    for(let j=0;j<MAXSES;j++){const cls=met==='con'&&j<sEf?'ses col':'ses';h+='<rect x="'+(20+j*34)+'" y="128" width="26" height="26" rx="4" class="'+cls+'"/>';}
+    for(let j=0;j<rech;j++){h+='<rect x="'+(20+(MAXSES+j)*34)+'" y="128" width="26" height="26" rx="4" class="ses rech"/><text x="'+(33+(MAXSES+j)*34)+'" y="146" text-anchor="middle" class="xr">✕</text>';}
+    h+='<text x="'+(30+Math.max(MAXSES+rech,4)*34)+'" y="146" class="tx">'+(met==='con'?(MAXSES-sEf)+' libres para el técnico y la cola'+(rech?' · '+rech+' rechazadas':''):'SNMP no ocupa sesiones de consola: las 4 quedan libres')+'</text>';
+    // CPU
+    h+='<text x="20" y="188" class="tb">CPU de la tarjeta de control mientras la sondean</text>';
+    const C=v=>20+v/100*560;
+    h+='<rect x="20" y="198" width="560" height="26" rx="4" class="base" style="opacity:.6"/>';
+    h+='<rect x="20" y="198" width="'+(C(BASE)-20)+'" height="26" rx="4" class="base"/>';
+    h+='<rect x="'+C(BASE)+'" y="198" width="'+(C(cpu)-C(BASE))+'" height="26" class="col'+(cpu>70?' alta':'')+'"/>';
+    h+='<line x1="'+C(70)+'" y1="192" x2="'+C(70)+'" y2="230" class="lim"/><text x="'+C(70)+'" y="246" text-anchor="middle" class="tx">70 %: tope del colector</text>';
+    h+='<text x="26" y="216" class="tx" style="fill:var(--ink)">su propio trabajo '+BASE+' %</text><text x="'+(C(cpu)+6>540?C(cpu)-6:C(cpu)+6)+'" y="216" '+(C(cpu)+6>540?'text-anchor="end" ':'')+'class="tb">'+f(cpu)+' %</text>';
+    h+='<text x="20" y="262" class="tx">0 %</text><text x="580" y="262" text-anchor="end" class="tx">100 %</text>';
+    $('#o14a-fig').innerHTML=h;
+    const edad=alcanza?I+T:2*T;
+    const ok=alcanza&&cpu<=70&&!rech;
+    $('#o14a-out').innerHTML=
+      '<span class="'+(ok?'ok':'warn')+'">Una ronda dura '+dur(T)+' con '+f(carriles)+' sesiones a la vez en todo el colector; el intervalo es de '+dur(I)+'.</span>'+
+      '<span>Cada OLT necesita '+dur(W)+' de trabajo por ronda; con '+sEf+(sEf>1?' sesiones suyas':' sesión suya')+', al menos '+dur(W/sEf)+'. '+(W/sEf>=N*W/carriles?'Manda el límite por OLT.':'Manda el límite global: hay más trabajo que lugares.')+'</span>'+
+      '<span>El dato más viejo del tablero tiene hasta '+dur(edad)+(alcanza?'.':', y crece: las rondas se encadenan sin pausa.')+'</span>'+
+      '<span>La OLT pasa el '+f(ocupada*100)+' % del tiempo atendiendo al colector, con la CPU al '+f(cpu)+' %.'+(cpu>70?' Demasiado: el autodescubrimiento y los traps se atrasan.':'')+'</span>'+
+      (rech?'<span class="warn">La OLT rechaza '+rech+(rech>1?' sesiones':' sesión')+' de consola: el colector registra errores y el técnico no puede entrar.</span>':'')+
+      (G>=500?'<span>El colector tiene hasta '+f(Math.min(G,N*sEf))+' conexiones abiertas a la vez: necesita memoria y la red de gestión lo siente.</span>':'');
+  }
+  ['#o14a-n','#o14a-i','#o14a-s','#o14a-g'].forEach(s=>$(s).addEventListener('input',calc));
+  $('#o14a-met').addEventListener('change',calc);
+  calc();
+})();
+</script>
+<script>
+(function(){
+  const $=s=>document.querySelector(s);
+  const NS='http://www.w3.org/2000/svg';
+  function rng(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+  const r=rng(14051);
+  const DIAS=30, MALO=5, ESTABLE=72;
+  const casas=[];
+  for(let h=1;h<=512;h++){
+    const u=(h===214||h===231||h===ESTABLE)?0:r();
+    const p=Math.floor((h-1)/64);
+    let base=-21.2-0.4*((h-1)/511)+(r()-0.5)*0.12;
+    base=Math.max(-21.6,Math.min(-21.2,base));
+    if(h===214)base=-21.4; if(h===231)base=-20.8; if(h===ESTABLE)base=-25.8;
+    const hist=[];
+    for(let d=0;d<DIAS;d++){
+      let v=base+(r()-0.5)*0.08;
+      if(p===MALO&&d>=16)v-=2.9*(d-15)/14+(r()-0.5)*0.1;
+      hist.push(Math.round(v*100)/100);
+    }
+    if(h===214)hist[DIAS-1]=-21.4; if(h===231)hist[DIAS-1]=-20.8;
+    casas.push({h,p,u,hist});
+  }
+  let sel=214;
+  const fmt=(x,d)=>(x<0?'−':'')+Math.abs(x).toLocaleString('es',{minimumFractionDigits:d===undefined?1:d,maximumFractionDigits:d===undefined?1:d});
+  const conectada=(c,anio)=>c.u<(anio===1?0.40:0.60);
+  const ahora=c=>c.hist[DIAS-1];
+  const delta=c=>c.hist[DIAS-1]-c.hist[DIAS-15];
+  function clasePot(v){return v>=-23?'v1':v>=-24?'v2':v>=-25?'v3':'v4';}
+  function claseDel(d){return d>-0.3?'d1':d>-1?'d2':d>-2?'d3':'d4';}
+  function leyenda(vista){
+    $('#o14b-ley').innerHTML=vista==='pot'
+      ?'<span><i class="v0"></i>sin servicio</span><span><i class="v1"></i>−23 o mejor</span><span><i class="v2"></i>−23 a −24</span><span><i class="v3"></i>−24 a −25</span><span><i class="v4"></i>bajo −25</span>'
+      :'<span><i class="v0"></i>sin servicio</span><span><i class="d1"></i>sin cambio</span><span><i class="d2"></i>−0,3 a −1 dB</span><span><i class="d3"></i>−1 a −2 dB</span><span><i class="d4"></i>más de −2 dB</span>';
+  }
+  function mapa(){
+    const anio=+$('#o14b-anio').value, vista=$('#o14b-vista').value;
+    leyenda(vista);
+    const svg=$('#o14b-mapa');svg.innerHTML='';
+    const x0=110, cw=8, gap=1, mg=6, ch=16, y0=30;
+    let h='<text x="10" y="16" class="tx">puerto · media</text><text x="'+x0+'" y="16" class="tx">cada fila: 4 manzanas de 16 casas (el 0/5/3 tiene las casas 193 a 256)</text>';
+    const medias=[];
+    for(let p=0;p<8;p++){
+      const y=y0+p*(ch+4);
+      const cs=casas.filter(c=>c.p===p&&conectada(c,anio));
+      const med=cs.reduce((a,c)=>a+(vista==='pot'?ahora(c):delta(c)),0)/cs.length;
+      medias.push(med);
+      h+='<text x="10" y="'+(y+12)+'" class="tm">0/5/'+p+'</text><text x="58" y="'+(y+12)+'" class="tx">'+fmt(med)+'</text>';
+      for(let i=0;i<64;i++){
+        const c=casas[p*64+i], m=Math.floor(i/16);
+        const x=x0+i*(cw+gap)+m*mg;
+        const cls=!conectada(c,anio)?'v0':vista==='pot'?clasePot(ahora(c)):claseDel(delta(c));
+        h+='<rect class="c '+cls+(c.h===sel?' sel':'')+'" data-h="'+c.h+'" x="'+x+'" y="'+y+'" width="'+cw+'" height="'+ch+'" rx="1.5"><title>Casa '+c.h+'</title></rect>';
+      }
+    }
+    svg.innerHTML=h;
+    return medias;
+  }
+  function historia(){
+    const anio=+$('#o14b-anio').value;
+    const c=casas[sel-1];
+    const cs=casas.filter(k=>k.p===c.p&&conectada(k,anio));
+    const prom=[];for(let d=0;d<DIAS;d++)prom.push(cs.reduce((a,k)=>a+k.hist[d],0)/cs.length);
+    const lo=-26.5, hi=-20, X=d=>50+d/(DIAS-1)*530, Y=v=>20+(hi-v)/(hi-lo)*140;
+    let h='';
+    for(let v=-21;v>=-26;v--)h+='<line x1="50" y1="'+Y(v)+'" x2="580" y2="'+Y(v)+'" class="eje"/><text x="44" y="'+(Y(v)+4)+'" text-anchor="end" class="tx">'+fmt(v,0)+'</text>';
+    h+='<line x1="50" y1="'+Y(-25)+'" x2="580" y2="'+Y(-25)+'" class="um"/><text x="576" y="'+(Y(-25)-5)+'" text-anchor="end" class="tx" style="fill:var(--warm)">advertencia −25</text>';
+    h+='<text x="50" y="180" class="tx">hace 30 días</text><text x="'+X(15)+'" y="180" text-anchor="middle" class="tx">hace 14</text><text x="580" y="180" text-anchor="end" class="tx">hoy</text>';
+    if(conectada(c,anio)){
+      h+='<polyline class="lpto" points="'+prom.map((v,d)=>X(d).toFixed(1)+','+Y(v).toFixed(1)).join(' ')+'"/>';
+      h+='<polyline class="lcasa" points="'+c.hist.map((v,d)=>X(d).toFixed(1)+','+Y(v).toFixed(1)).join(' ')+'"/>';
+      h+='<text x="56" y="14" class="tx"><tspan style="fill:var(--accent);font-weight:700">— casa '+c.h+'</tspan>   - - media del puerto 0/5/'+c.p+'</text>';
+    } else h+='<text x="315" y="90" text-anchor="middle" class="tb">La casa '+c.h+' no tiene servicio este año</text>';
+    $('#o14b-hist').innerHTML=h;
+    const quien=c.h===214?' · Carmen Díaz, ONT 0/5/3/5':c.h===231?' · ONT 0/5/3/6':'';
+    const tot=casas.filter(k=>conectada(k,anio)), bajo24=tot.filter(k=>ahora(k)<-24).length, bajo25=tot.filter(k=>ahora(k)<-25).length;
+    let diag='';
+    if(conectada(c,anio)){
+      const d=delta(c), dp=prom[DIAS-1]-prom[DIAS-15];
+      if(d<-1&&dp<-1)diag='<span class="warn">Baja junto con todo su puerto ('+fmt(dp)+' dB la media): la falla está antes del primer splitter, en la fibra o los conectores que comparten todas. Una alarma de tendencia del puerto, no una por casa.</span>';
+      else if(ahora(c)<-24&&Math.abs(d)<0.3)diag='<span>Está baja pero estable desde hace un mes, y sus vecinas están bien: es algo de esta casa (un conector o un latiguillo).'+(ahora(c)<-25?' Ya tiene su alarma por umbral abierta;':'')+' va a una visita programada, no se está degradando.</span>';
+      else diag='<span class="ok">Estable y parecida a sus vecinas.</span>';
+    }
+    $('#o14b-out').innerHTML='<span class="big">Casa '+c.h+' · puerto 0/5/'+c.p+' · manzana '+(Math.floor((c.h-1)/16)+1)+quien+'</span>'+
+      (conectada(c,anio)?'<span>Hoy: '+fmt(ahora(c))+' dBm · hace 14 días: '+fmt(c.hist[DIAS-15])+' dBm · cambio: '+fmt(delta(c))+' dB</span>':'')+diag+
+      '<span>Barrio, año '+anio+': '+tot.length+' ONT en servicio, '+bajo24+' bajo −24 dBm y '+bajo25+' bajo −25 dBm (las únicas con alarma por umbral).</span>';
+  }
+  function todo(){mapa();historia();}
+  $('#o14b-mapa').addEventListener('click',e=>{const t=e.target.closest('[data-h]');if(!t)return;sel=+t.dataset.h;$('#o14b-num').value=sel;todo();});
+  $('#o14b-num').addEventListener('input',()=>{const v=+$('#o14b-num').value;if(v>=1&&v<=512){sel=Math.round(v);todo();}});
+  $('#o14b-anio').addEventListener('change',todo);
+  $('#o14b-vista').addEventListener('change',todo);
+  todo();
+})();
+</script>
+</body>
+</html>

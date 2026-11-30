@@ -1,0 +1,589 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Plantillas de planes · Gestores de OLT: el software que administra la red de fibra · Gestores de OLT: el software que administra la red de fibra</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se diseña y se construye el software que administra muchas OLT de varias marcas: la arquitectura, las formas de hablar con cada equipo (consola, SNMP, NETCONF/YANG y APIs), los traductores por marca, el modelo de datos, el autodescubrimiento de ONT, las plantillas de planes, las tareas idempotentes, la reconciliación, la API hacia los demás sistemas, la seguridad, la escala y las pruebas, con Python.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="plantillas-de-planes">
+<header class="topbar"><a class="brand" href="index.html"><b>Gestores</b> de OLT</a><span class="eyebrow">Curso visual e interactivo · Telco</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 09 DE 16</span><h1>Plantillas de planes: de «500 Mbps» a los comandos de cada marca</h1><p class="lede">Ventas vende «Hogar 500»; la OLT de la marca A quiere un perfil de línea y la de la marca B quiere otra cosa. Este capítulo escribe el plan una sola vez, en el idioma del gestor, y deja que el software lo traduzca a cada marca, a cada firmware y a cada versión.</p></header>
+<section><div class="prose"><p>Es lunes en la oficina del equipo del gestor de Fibra Ejemplo. Valentina, la líder técnica, abre la planilla que el área de red usa desde hace años para saber qué perfil va con cada plan. Tiene tres pestañas, una por marca, y en la pestaña de la marca B alguien escribió a mano «hogar-500 (ojo: en la NORTE-3 se llama distinto)». Nadie recuerda por qué.</p><p>Tomás, que escribe el <i>driver</i> de la marca B, lo resume así: «Si el gestor copia esa planilla, copia también sus errores». La decisión del equipo es otra: el plan se escribe <b>una sola vez</b>, en un formato propio del gestor que no sabe de marcas, y lo que necesita cada OLT se <b>genera</b> desde ahí. Este capítulo cuenta cómo es ese formato, cómo se traduce, qué pasa cuando cambia y por qué hay cosas del plan que la OLT ni siquiera ve.</p></div></section>
+<section><h2>Los perfiles de la OLT en una línea</h2><div class="prose"><p>Una <b>OLT</b> (<i>Optical Line Terminal</i>, terminal de línea óptica), el equipo de la central que atiende las fibras de cientos de casas, no se configura cliente por cliente desde cero. Guarda <b>perfiles</b> (<i>profiles</i>): recetas con nombre que muchas <b>ONT</b> (<i>Optical Network Terminal</i>, terminal de red óptica), los equipos de las casas, comparten. Casi todas las marcas reparten esa receta en tres familias:</p><ul><li>el <b>perfil de línea</b> (<i>line profile</i>): qué canales viajan por la fibra y qué turnos de subida reciben;</li><li>el <b>perfil de servicio</b> (<i>service profile</i>): por qué puertos de la ONT sale cada servicio;</li><li>el <b>perfil de tráfico</b> (<i>traffic profile</i>): cuánto y con qué prioridad pasa por cada canal.</li></ul><p>Detrás de esas palabras hay piezas de GPON que este curso no vuelve a explicar: los <b>T-CONT</b> (<i>Transmission Container</i>, contenedor de transmisión), las colas de subida de cada ONT; los <b>puertos GEM</b> (de <i>GPON Encapsulation Method</i>, método de encapsulado de GPON), los canales; la <b>DBA</b> (<i>Dynamic Bandwidth Allocation</i>, asignación dinámica de ancho de banda), que reparte los turnos, y las <b>VLAN</b> (<i>Virtual Local Area Network</i>, red local virtual), las etiquetas que separan cada servicio. Todo eso está a fondo en el capítulo de perfiles del curso <a href="https://aaramirez.github.io/olt/temario.html" target="_blank" rel="noopener">OLT: la cabecera de la red de fibra</a>. Aquí importa una sola consecuencia: <b>cada marca corta la receta a su manera</b>, y el gestor tiene que hablar con todas.</p></div><div class="analogia"><b>Imagínalo así</b><p>Piensa en una canción que va a tocar una banda. El compositor no escribe una canción distinta para la trompeta, otra para el saxofón y otra para el piano: escribe una sola <b>partitura</b> y después se sacan las <b>partes</b> de cada instrumento, transportadas a su tono. Si el compositor cambia un compás, nadie corrige las partes a mano: se vuelven a sacar de la partitura. El plan comercial es la partitura; los comandos de la marca A y de la marca B son las partes. Y el <i>driver</i> es el copista que sabe en qué tono toca cada instrumento.</p></div></section>
+<section><h2>La plantilla del gestor: el plan en un formato neutro</h2><div class="prose"><p>Una <b>plantilla de plan</b> (<i>plan template</i>) es un archivo de texto que describe <b>qué</b> necesita una casa con ese plan, sin decir <b>cómo</b> lo escribe cada marca. En el proyecto del curso viven en la carpeta <code>planes/</code> y están en <b>YAML</b> (<i>YAML Ain't Markup Language</i>, un formato de datos legible por personas, con sangrías en lugar de llaves), el mismo formato que usan muchas herramientas de automatización de redes.</p><p>Esta es la plantilla del plan de Carmen, «Hogar 500 + Voz», tal como la escribe Fibra Ejemplo en su versión 3:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">plan: hogar-500-voz</span>
+<span class="ln">nombre_comercial: "Hogar 500 + Voz"</span>
+<span class="ln">version: 3</span>
+<span class="ln">oss: acceso-500-250          # el nombre del mismo plan en el catálogo del OSS</span>
+<span class="ln">velocidad:                   # informativa: la aplica el BNG, no la OLT</span>
+<span class="ln">  bajada_mbps: 500</span>
+<span class="ln">  subida_mbps: 250</span>
+<span class="ln">equipo: hgu                  # ONT con router (HGU) o puente (SFU)</span>
+<span class="ln">servicios:</span>
+<span class="ln">  internet:</span>
+<span class="ln">    vlan: 100</span>
+<span class="ln">    clase: mejor-esfuerzo</span>
+<span class="ln">    techo_subida_mbps: 550</span>
+<span class="ln">  voz:</span>
+<span class="ln">    vlan: 30</span>
+<span class="ln">    clase: asegurada</span>
+<span class="ln">    asegurado_mbps: 2</span>
+<span class="ln">    puertos_telefonicos: 1</span>
+<span class="ln">  gestion:</span>
+<span class="ln">    vlan: 50</span>
+<span class="ln">    clase: asegurada</span>
+<span class="ln">    asegurado_mbps: 2</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 22 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><p>El archivo del proyecto, <code>planes/hogar-500-voz.yaml</code>, es más corto: no trae el nombre del OSS, el equipo, la clase de turno ni el techo, ni el servicio de gestión. Agrega en cambio un bloque <code>marcas</code> con el nombre del perfil de cada marca, porque la OLT simulada ya trae esos perfiles creados:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">nombre: hogar-500-voz</span>
+<span class="ln">version: 1</span>
+<span class="ln">comercial: "Hogar 500 + Voz"</span>
+<span class="ln">bajada_mbps: 500</span>
+<span class="ln">subida_mbps: 250</span>
+<span class="ln">servicios:</span>
+<span class="ln">  - tipo: internet</span>
+<span class="ln">    vlan: 100</span>
+<span class="ln">  - tipo: voz</span>
+<span class="ln">    vlan: 30</span>
+<span class="ln">marcas:</span>
+<span class="ln">  A:</span>
+<span class="ln">    perfil: hogar-500-voz</span>
+<span class="ln">  B:</span>
+<span class="ln">    perfil: hogar-500-voz</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>La idea es la misma. <code>gestor/planes.py</code> lee esos archivos y hace las dos traducciones: <code>perfil_para("hogar-500-voz", "B")</code> da el perfil de la marca y <code>plan_de_perfil("HOGAR-500-VOZ", "B")</code> hace el camino de vuelta, sin importar las mayúsculas.</p><p>Fíjate en lo que <b>sí</b> dice: los servicios, la VLAN de cada uno, la clase de turno que necesita (asegurada para la voz y la gestión, de <b>mejor esfuerzo</b>, <i>best effort</i>, para Internet), un techo de subida en la PON y el tipo de equipo. Y fíjate en lo que <b>no</b> dice: ningún comando, ningún número de T-CONT, ningún nombre de perfil de una marca. Tampoco dice nada de una casa en particular: el número de serie, la posición en el puerto y la etiqueta de cliente los pone la orden de alta, no el plan.</p><p>Tres reglas hacen que una plantilla sirva por años:</p><ul><li><b>Un plan, un archivo, un dueño.</b> El catálogo comercial vive en el <b>BSS</b> (<i>Business Support Systems</i>, sistemas de soporte del negocio) y el catálogo de servicios, en el <b>OSS</b> (<i>Operations Support Systems</i>, sistemas de soporte de la operación). La plantilla del gestor es la traducción de ese plan a la red de acceso, y el campo <code>oss</code> guarda el nombre que usa el OSS (<code>acceso-500-250</code>) para que una orden que llega con ese nombre encuentre su plantilla. El ACS tiene su propio perfil para el equipo de la casa, también llamado <code>hogar-500-voz</code>: el plan es la llave común, cada sistema guarda su parte.</li><li><b>Datos, no lógica.</b> La plantilla no tiene condiciones ni bucles. Si un plan necesita «si es marca B, haz esto», eso es trabajo del <i>driver</i>, no del plan.</li><li><b>Validada antes de usarse.</b> Un <b>esquema</b> (<i>schema</i>), la lista de campos permitidos con su tipo y su rango, rechaza la plantilla que trae una VLAN 5000 (las VLAN van de 1 a 4094) o dos servicios en la misma VLAN. Es mucho más barato que lo note el gestor al cargar el archivo que el cliente al no tener teléfono.</li></ul></div></section>
+<section><h2>Los planes de Fibra Ejemplo escritos como plantillas</h2><div class="prose"><p>Fibra Ejemplo vende tres planes: «Hogar 200», «Hogar 500» y «Hogar 1000», cada uno con telefonía opcional. El gestor empieza con los que hay en Las Acacias, y en el proyecto del curso están en <code>hogar-200.yaml</code>, <code>hogar-500.yaml</code>, <code>hogar-500-voz.yaml</code> y <code>hogar-1000.yaml</code>.</p><p>Lo interesante es <b>cuánto se parecen</b>. Entre el plan de 200 y el de 500 cambian tres números: la velocidad comercial (200/100 frente a 500/250 Mbps) y el techo de subida de Internet en la PON (220 frente a 550 Mbps, un 10 % por encima del plan para que la PON nunca sea la que frena al cliente, como en el curso OLT). Entre «Hogar 500» y «Hogar 500 + Voz» cambia un solo bloque: el servicio de voz con su VLAN 30. La gestión, con su VLAN 50, está en los tres, porque sin ella el operador no puede administrar el equipo.</p></div><figure class="fig fig-comparacion" id="09-diagrama-2"><div class="lienzo"><svg viewBox="0 0 960 440" style="min-width:740px" role="img" aria-label="Tres planes, una forma. Tabla con tres columnas, una por plantilla: hogar-200, hogar-500 y hogar-500-voz. Filas: velocidad comercial (200/100, 500/250, 500/250), equipo (HGU en los tres), Internet (VLAN 100 con techo de subida de 220, 550 y 550 Mbps), voz (no, no, VLAN 30 asegurada), gestión (VLAN 50 asegurada en los tres). Las celdas que cambian respecto de la columna de la izquierda van resaltadas. Abajo, lo que significa para la OLT: un perfil de línea distinto entre 200 y 500, y un servicio más en la ONT para la voz.">
+  
+  <text x="24" y="40" class="t t-xs t-b t-m">CAMPO DE LA PLANTILLA</text>
+  <rect x="260" y="16" width="216" height="40" rx="8" class="caja"/><text x="368" y="42" text-anchor="middle" class="t t-b t-mono">hogar-200</text>
+  <rect x="484" y="16" width="216" height="40" rx="8" class="caja"/><text x="592" y="42" text-anchor="middle" class="t t-b t-mono">hogar-500</text>
+  <rect x="708" y="16" width="232" height="40" rx="8" class="caja"/><text x="824" y="42" text-anchor="middle" class="t t-b t-mono">hogar-500-voz</text>
+
+  
+  <g class="t">
+    <text x="24" y="94" class="t t-b">Velocidad comercial</text><text x="24" y="110" class="t t-s t-m">informativa: la aplica el BNG</text>
+    <text x="368" y="100" text-anchor="middle" class="t t-mono t-m">200 / 100 Mbps</text>
+    <rect x="492" y="76" width="200" height="38" rx="6" class="c-apl"/><text x="592" y="100" text-anchor="middle" class="t t-mono">500 / 250 Mbps</text>
+    <text x="824" y="100" text-anchor="middle" class="t t-mono t-m">500 / 250 Mbps</text>
+
+    <line x1="20" y1="126" x2="940" y2="126" class="ln" style="stroke-width:.8"/>
+    <text x="24" y="152" class="t t-b">Equipo</text>
+    <text x="368" y="152" text-anchor="middle" class="t t-mono t-m">hgu</text>
+    <text x="592" y="152" text-anchor="middle" class="t t-mono t-m">hgu</text>
+    <text x="824" y="152" text-anchor="middle" class="t t-mono t-m">hgu</text>
+
+    <line x1="20" y1="170" x2="940" y2="170" class="ln" style="stroke-width:.8"/>
+    <text x="24" y="196" class="t t-b">Internet</text><text x="24" y="212" class="t t-s t-m">VLAN · techo de subida en la PON</text>
+    <text x="368" y="202" text-anchor="middle" class="t t-mono t-m">VLAN 100 · 220 Mbps</text>
+    <rect x="492" y="180" width="200" height="38" rx="6" class="c-apl"/><text x="592" y="204" text-anchor="middle" class="t t-mono">VLAN 100 · 550 Mbps</text>
+    <text x="824" y="202" text-anchor="middle" class="t t-mono t-m">VLAN 100 · 550 Mbps</text>
+
+    <line x1="20" y1="228" x2="940" y2="228" class="ln" style="stroke-width:.8"/>
+    <text x="24" y="254" class="t t-b">Voz</text><text x="24" y="270" class="t t-s t-m">VLAN · turno asegurado</text>
+    <text x="368" y="260" text-anchor="middle" class="t t-m">no</text>
+    <text x="592" y="260" text-anchor="middle" class="t t-m">no</text>
+    <rect x="716" y="238" width="216" height="38" rx="6" class="c-apl"/><text x="824" y="262" text-anchor="middle" class="t t-mono">VLAN 30 · 2 Mbps</text>
+
+    <line x1="20" y1="286" x2="940" y2="286" class="ln" style="stroke-width:.8"/>
+    <text x="24" y="312" class="t t-b">Gestión</text><text x="24" y="328" class="t t-s t-m">siempre, para administrar la ONT</text>
+    <text x="368" y="318" text-anchor="middle" class="t t-mono t-m">VLAN 50 · 2 Mbps</text>
+    <text x="592" y="318" text-anchor="middle" class="t t-mono t-m">VLAN 50 · 2 Mbps</text>
+    <text x="824" y="318" text-anchor="middle" class="t t-mono t-m">VLAN 50 · 2 Mbps</text>
+  </g>
+
+  
+  <rect x="20" y="350" width="920" height="74" rx="10" class="c-tra"/>
+  <text x="36" y="374" class="t t-xs t-b k-tra">EN LA OLT</text>
+  <text x="36" y="396" class="t t-s">De 200 a 500: cambia solo el techo de subida de Internet (en la marca A, otro perfil). La velocidad la cambia el BNG.</text>
+  <text x="36" y="414" class="t t-s">De 500 a 500 + Voz: se agrega un servicio a la ONT (canal y turno de voz); Internet y gestión no se tocan.</text>
+</svg></div><figcaption><b>Tres planes, una forma.</b> Tres columnas, una por plantilla: <code>hogar-200</code>, <code>hogar-500</code> y <code>hogar-500-voz</code>. Cada fila es un campo de la plantilla: velocidad comercial, equipo, servicio de Internet (VLAN y techo de subida), servicio de voz y servicio de gestión. Las celdas iguales a la columna de la izquierda van en gris; las que cambian van resaltadas. Se ve que pasar de 200 a 500 toca solo la velocidad y el techo, y que agregar la voz suma un bloque sin tocar los demás. Abajo, en violeta, lo que esos cambios significan para la OLT: un perfil de línea distinto para 200 y 500, y un servicio más en la ONT para la voz.</figcaption></figure><div class="prose"><p>Ese parecido no es casualidad: es diseño. Cuantos menos campos cambian entre planes, más fácil es el <b>cambio de plan</b>, la orden que más se repite después del alta. Cuando Elena pasa de 200 a 500 con la orden <code>OS-80455</code>, el gestor compara las dos plantillas, ve que en la OLT solo cambia el techo de subida de Internet y manda un único cambio: <code>aplicar_plan(posicion, plan)</code> sobre la ONT <code>0/5/3/1</code>. Nada de borrar y volver a crear la ONT.</p><p>Plantillas parecidas también permiten <b>herencia</b> (<i>inheritance</i>): <code>hogar-500-voz</code> podría decir «soy <code>hogar-500</code> más el bloque de voz». Ahorra texto, pero obliga a leer dos archivos para saber qué tiene un plan. El proyecto del curso escribe cada plan completo, que es más largo y más fácil de revisar; las dos decisiones son defendibles mientras el equipo elija una y la respete.</p></div></section>
+<section><h2>De la plantilla a la marca: perfiles que existen y perfiles que hay que crear</h2><div class="prose"><p>La traducción la hace el <i>driver</i> de cada marca, el mismo del capítulo 6, con su operación <code>aplicar_plan</code>. Pero antes de asignarle un perfil a una ONT, el perfil tiene que <b>existir</b> en esa OLT. Ahí aparece la diferencia entre las marcas inventadas del curso, que copian lo que se ve en el mercado:</p><ul><li><b>La marca A</b> guarda perfiles con nombre y los reutiliza: en la OLT simulada del curso, un perfil por plan, <code>hogar-500</code>, que se asigna en el alta con <code>ont add 0/5/3 9 sn EJMP0003A0F1 profile hogar-500</code>. Si se modifica un perfil en uso, el cambio llega a todas las ONT que lo usan cuando se confirma.</li><li><b>La marca B</b> separa más: un perfil de servicio con nombre (<code>onu set 1/1/3:6 serial EJMP0003B001 service-profile hogar-500</code>), pero los canales se escriben en cada ONT. Y <b>no deja modificar un perfil que tiene ONT asignadas</b>: hay que crear uno nuevo y mover a los clientes.</li></ul><p>La OLT simulada del curso simplifica esta parte: en las dos marcas trae ya creados los perfiles de los planes (<code>hogar-200</code>, <code>hogar-500</code>, <code>hogar-500-voz</code>, <code>hogar-1000</code> y <code>hogar-1000-voz</code>) y el alta solo los nombra. Los comandos para crear perfiles y canales que aparecen en este capítulo y en su laboratorio son ilustrativos, con la sintaxis inventada de cada marca.</p></div><figure class="fig fig-esquema" id="09-diagrama-1"><div class="lienzo"><svg viewBox="0 0 960 470" style="min-width:760px" role="img" aria-label="Una plantilla, dos traducciones. A la izquierda, la plantilla neutra hogar-500-voz con Internet en la VLAN 100, voz en la VLAN 30 y gestión en la VLAN 50. En el medio, el driver de la marca A y el de la marca B. Arriba, la marca A convierte la plantilla en un perfil con nombre en la OLT-NORTE-1 que comparten muchas ONT, y el alta de cada casa es una línea que lo nombra. Abajo, la marca B la convierte en un perfil de servicio en la OLT-NORTE-3 más los canales escritos en cada ONT. A la derecha, las dos OLT quedan con los mismos servicios y VLAN escritos de dos maneras.">
+  <defs>
+    <marker id="g9a-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="fl-muted"/></marker>
+    <marker id="g9a-fl-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-tra)"/></marker>
+    <symbol id="g9a-olt" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M3 10h18M3 14.5h18"/><path d="M6 7.5h.01M9 7.5h.01M6 12.2h.01M9 12.2h.01M6 16.8h.01M9 16.8h.01M13 12.2h5M13 16.8h5"/></g></symbol>
+  </defs>
+  
+  <rect x="10" y="10" width="560" height="420" rx="14" class="d-sis" style="opacity:.35"/>
+  <rect x="590" y="10" width="360" height="420" rx="14" class="d-oper" style="opacity:.35"/>
+  <text x="24" y="32" class="t t-xs t-b k-sis">EL GESTOR</text>
+  <text x="604" y="32" class="t t-xs t-b k-oper">LAS OLT</text>
+
+  
+  <rect x="28" y="150" width="220" height="150" rx="10" class="caja"/>
+  <text x="44" y="176" class="t t-b">Plantilla neutra</text>
+  <text x="44" y="196" class="t t-s t-mono">hogar-500-voz · v3</text>
+  <text x="44" y="224" class="t t-s">internet · VLAN 100</text>
+  <text x="44" y="244" class="t t-s">voz · VLAN 30</text>
+  <text x="44" y="264" class="t t-s">gestión · VLAN 50</text>
+  <text x="44" y="286" class="t t-s t-m">sin comandos, sin marcas</text>
+
+  
+  <rect x="300" y="64" width="250" height="118" rx="10" class="c-tra"/>
+  <text x="314" y="88" class="t t-b">Driver de la marca A</text>
+  <text x="314" y="106" class="t t-s t-mono">firmware A-5.2</text>
+  <text x="314" y="130" class="t t-s">un perfil con nombre por plan,</text>
+  <text x="314" y="148" class="t t-s">compartido por muchas ONT;</text>
+  <text x="314" y="166" class="t t-s">el alta solo lo nombra</text>
+
+  <rect x="300" y="268" width="250" height="118" rx="10" class="c-tra"/>
+  <text x="314" y="292" class="t t-b">Driver de la marca B</text>
+  <text x="314" y="310" class="t t-s t-mono">firmware B-21.4</text>
+  <text x="314" y="334" class="t t-s">perfil de servicio con nombre</text>
+  <text x="314" y="352" class="t t-s">+ canales escritos en cada ONT;</text>
+  <text x="314" y="370" class="t t-s">no modifica un perfil en uso</text>
+
+  <path d="M248 205 C275 205 275 123 296 123" class="ln" style="stroke-width:1.8" marker-end="url(#g9a-fl)"/>
+  <path d="M248 245 C275 245 275 327 296 327" class="ln" style="stroke-width:1.8" marker-end="url(#g9a-fl)"/>
+
+  
+  <rect x="608" y="50" width="326" height="160" rx="10" class="caja"/>
+  <use href="#g9a-olt" x="618" y="58" width="30" height="30" class="ico"/>
+  <text x="656" y="78" class="t t-b t-mono">OLT-NORTE-1</text>
+  <text x="840" y="78" class="t t-s t-m">marca A</text>
+  <text x="622" y="106" class="t t-s t-mono">profile add hogar-500-voz-v3</text>
+  <text x="622" y="124" class="t t-s t-m">  (una vez, para todas las ONT)</text>
+  <text x="622" y="152" class="t t-s t-mono">ont add 0/5/3 9 sn EJMP0003A0F1</text>
+  <text x="622" y="170" class="t t-s t-mono">  profile hogar-500-voz-v3</text>
+  <text x="622" y="196" class="t t-s t-m">(una línea por casa)</text>
+  <path d="M550 123 L604 123" class="ln s-tra" style="stroke-width:2" marker-end="url(#g9a-fl-tra)"/>
+
+  
+  <rect x="608" y="240" width="326" height="176" rx="10" class="caja"/>
+  <use href="#g9a-olt" x="618" y="248" width="30" height="30" class="ico"/>
+  <text x="656" y="268" class="t t-b t-mono">OLT-NORTE-3</text>
+  <text x="840" y="268" class="t t-s t-m">marca B</text>
+  <text x="622" y="296" class="t t-s t-mono">service-profile hogar-500-voz-v3</text>
+  <text x="622" y="320" class="t t-s t-mono">onu set 1/1/3:6 serial EJMP0003B001</text>
+  <text x="622" y="338" class="t t-s t-mono">  service-profile hogar-500-voz-v3</text>
+  <text x="622" y="360" class="t t-s t-mono">onu 1/1/3:6 service internet vlan 100</text>
+  <text x="622" y="378" class="t t-s t-mono">onu 1/1/3:6 service voz vlan 30</text>
+  <text x="622" y="396" class="t t-s t-mono">onu 1/1/3:6 service gestion vlan 50</text>
+  <path d="M550 327 L604 327" class="ln s-tra" style="stroke-width:2" marker-end="url(#g9a-fl-tra)"/>
+
+  <text x="480" y="456" text-anchor="middle" class="t t-s t-m">Misma casa, mismos servicios y VLAN; dos formas de escribirlos (sintaxis inventada de las marcas del curso).</text>
+</svg></div><figcaption><b>Una plantilla, dos traducciones.</b> A la izquierda, la plantilla neutra <code>hogar-500-voz</code> con sus tres servicios. En el medio, los dos <i>drivers</i>, cada uno con su regla de traducción. Arriba, la marca A: la plantilla se convierte en un perfil con nombre en la <code>OLT-NORTE-1</code>, que muchas ONT comparten, y el alta de cada casa es una línea que lo nombra. Abajo, la marca B: la plantilla se convierte en un perfil de servicio en la <code>OLT-NORTE-3</code> más los canales escritos en cada ONT. A la derecha, el resultado en las dos OLT: la misma casa queda con los mismos servicios y las mismas VLAN, escritos de dos maneras.</figcaption></figure><div class="prose"><p>Para que nada dependa de la memoria de nadie, el gestor sigue un procedimiento fijo cada vez que va a usar un plan en una OLT. Se llama <b>asegurar el perfil</b> (<i>ensure profile</i>) y tiene cuatro pasos:</p><ol class="steps"><li><span><b>Leer</b> los perfiles que ya tiene la OLT.</span></li><li><span><b>Comparar</b> cada uno con lo que la plantilla genera para esa marca y ese firmware. La forma práctica es una <b>huella</b> (<i>fingerprint</i> o <i>hash</i>): un resumen corto, como <code>9c41e2</code>, calculado sobre el contenido generado. Si la huella del perfil de la OLT coincide con la de la plantilla, el perfil está bien.</span></li><li><span><b>Crear</b> el perfil solo si falta, con un nombre que lleva la versión (<code>hogar-500-v3</code>; los que trae la OLT simulada, como <code>hogar-500</code>, son de antes del gestor y no la llevan). Si existe con el mismo nombre pero otra huella, alguien lo cambió a mano: no se pisa, se avisa (el capítulo 11 trata esas diferencias).</span></li><li><span><b>Asignar</b> el perfil a la ONT y <b>verificar</b> leyendo de vuelta lo que quedó.</span></li></ol></div><figure class="fig fig-flujo" id="09-diagrama-3"><div class="lienzo"><svg viewBox="0 0 980 600" style="min-width:780px" role="img" aria-label="Flujo para asegurar el perfil antes de usarlo. Participantes: trabajador del gestor, driver de la marca A, OLT-NORTE-1 e inventario. 1: el trabajador pide aplicar hogar-500-voz a la ONT 0/5/3/5. 2: el driver genera el perfil desde la plantilla y calcula su huella. 3 y 4: lee los perfiles de la OLT y recibe la lista. 5: compara y ve que hogar-500-voz-v3 no existe. 6: lo crea. 7: asigna el perfil a la ONT. 8 y 9: lee la ONT de vuelta y confirma. 10: el trabajador guarda en el inventario la plantilla y la versión aplicadas. Si el perfil ya existía con la misma huella, los pasos 5 y 6 se saltan.">
+  <defs>
+    <marker id="g9c-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="g9c-fl-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker>
+    <marker id="g9c-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="fl-muted"/></marker>
+  </defs>
+  
+  <rect x="20" y="14" width="160" height="52" rx="10" class="caja"/><text x="100" y="37" text-anchor="middle" class="t t-b">Trabajador</text><text x="100" y="55" text-anchor="middle" class="t t-s t-m">del gestor</text>
+  <rect x="220" y="14" width="170" height="52" rx="10" class="c-tra"/><text x="305" y="37" text-anchor="middle" class="t t-b">Driver marca A</text><text x="305" y="55" text-anchor="middle" class="t t-s">traduce y habla</text>
+  <rect x="450" y="14" width="170" height="52" rx="10" class="c-red"/><text x="535" y="37" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-1</text><text x="535" y="55" text-anchor="middle" class="t t-s">firmware A-5.2</text>
+  <rect x="660" y="14" width="140" height="52" rx="10" class="caja"/><text x="730" y="37" text-anchor="middle" class="t t-b">Inventario</text><text x="730" y="55" text-anchor="middle" class="t t-s t-m">SQLite</text>
+  <line x1="100" y1="66" x2="100" y2="560" class="vida"/>
+  <line x1="305" y1="66" x2="305" y2="560" class="vida"/>
+  <line x1="535" y1="66" x2="535" y2="560" class="vida"/>
+  <line x1="730" y1="66" x2="730" y2="560" class="vida"/>
+
+  
+  <line x1="100" y1="104" x2="301" y2="104" class="ln" style="stroke-width:2" marker-end="url(#g9c-fl)"/>
+  <text x="110" y="96" class="t t-s">① aplicar <tspan class="t-mono">hogar-500-voz</tspan> a 0/5/3/5</text>
+  
+  <path d="M305 130 h40 v26 h-36" class="ln" style="stroke-width:1.6" marker-end="url(#g9c-fl)"/>
+  <text x="352" y="140" class="t t-s">② genera el perfil A</text><text x="352" y="156" class="t t-s">y su huella <tspan class="t-mono">9c41e2</tspan></text>
+  
+  <line x1="305" y1="196" x2="531" y2="196" class="ln s-red" style="stroke-width:2" marker-end="url(#g9c-fl-red)"/>
+  <text x="315" y="188" class="t t-s">③ leer perfiles</text>
+  <line x1="535" y1="228" x2="309" y2="228" class="ln s-red ln-d" style="stroke-width:2" marker-end="url(#g9c-fl-red)"/>
+  <text x="360" y="246" class="t t-s">④ hogar-200, hogar-500, …</text>
+  
+  <path d="M305 270 h40 v26 h-36" class="ln s-apl" style="stroke-width:1.6" marker-end="url(#g9c-fl-apl)"/>
+  <text x="352" y="280" class="t t-s k-apl">⑤ compara: falta</text><text x="352" y="296" class="t t-s k-apl t-mono">hogar-500-voz-v3</text>
+  
+  <line x1="305" y1="330" x2="531" y2="330" class="ln s-red" style="stroke-width:2.4" marker-end="url(#g9c-fl-red)"/>
+  <text x="315" y="322" class="t t-s">⑥ crear el perfil</text>
+  
+  <line x1="305" y1="374" x2="531" y2="374" class="ln s-red" style="stroke-width:2.4" marker-end="url(#g9c-fl-red)"/>
+  <text x="315" y="366" class="t t-s">⑦ asignarlo a la ONT 5</text>
+  
+  <line x1="305" y1="420" x2="531" y2="420" class="ln s-red" style="stroke-width:2" marker-end="url(#g9c-fl-red)"/>
+  <text x="315" y="412" class="t t-s">⑧ leer la ONT</text>
+  <line x1="535" y1="452" x2="309" y2="452" class="ln s-red ln-d" style="stroke-width:2" marker-end="url(#g9c-fl-red)"/>
+  <text x="340" y="470" class="t t-s">⑨ perfil v3, en línea</text>
+  <line x1="305" y1="488" x2="104" y2="488" class="ln ln-d" style="stroke-width:2" marker-end="url(#g9c-fl)"/>
+  <text x="120" y="506" class="t t-s">listo, verificado</text>
+  
+  <line x1="100" y1="534" x2="726" y2="534" class="ln" style="stroke-width:2" marker-end="url(#g9c-fl)"/>
+  <text x="380" y="528" class="t t-s">⑩ observado: <tspan class="t-mono">hogar-500-voz v3</tspan></text>
+
+  
+  <g class="t t-xs t-b">
+    <path d="M840 86v80" class="ln" style="stroke-width:3"/><text x="852" y="116" class="t-m">PREPARAR</text><text x="852" y="130" class="t-m">sin tocar la OLT</text>
+    <path d="M840 180v64" class="ln s-red" style="stroke-width:3"/><text x="852" y="208" class="k-red">COMPROBAR</text><text x="852" y="222" class="t-m">1 lectura</text>
+    <path d="M840 262v76" class="ln s-apl" style="stroke-width:3"/><text x="852" y="290" class="k-apl">CREAR SI FALTA</text><text x="852" y="304" class="t-m">se salta si la</text><text x="852" y="318" class="t-m">huella coincide</text>
+    <path d="M840 358v150" class="ln s-red" style="stroke-width:3"/><text x="852" y="420" class="k-red">APLICAR Y</text><text x="852" y="434" class="k-red">VERIFICAR</text>
+    <path d="M840 520v26" class="ln" style="stroke-width:3"/><text x="852" y="538" class="t-m">REGISTRAR</text>
+  </g>
+  <text x="490" y="588" text-anchor="middle" class="t t-s t-m">Las flechas azules hablan con la OLT; las punteadas son respuestas. Repetirlo todo deja la OLT igual.</text>
+</svg></div><figcaption><b>Asegurar el perfil antes de usarlo.</b> Cuatro participantes: el trabajador del gestor, el <i>driver</i> de la marca A, la OLT <code>OLT-NORTE-1</code> y el inventario. ① El trabajador pide aplicar <code>hogar-500-voz</code> a la ONT <code>0/5/3/5</code>. ② El <i>driver</i> genera el perfil de la marca A desde la plantilla y calcula su huella. ③ y ④ Lee los perfiles de la OLT y recibe la lista. ⑤ Compara: el perfil <code>hogar-500-voz-v3</code> no existe, así que ⑥ lo crea. ⑦ Asigna el perfil a la ONT. ⑧ y ⑨ Lee la ONT de vuelta y confirma. ⑩ El trabajador guarda en el inventario la plantilla y la versión que quedaron aplicadas. A la derecha, las fases: preparar (sin tocar la OLT), comprobar, crear si falta y aplicar. Si el perfil ya existía con la misma huella, los pasos ⑤ y ⑥ se saltan.</figcaption></figure><div class="prose"><p>Este procedimiento es la primera aparición de una idea que el capítulo 10 convierte en regla: <b>antes de escribir, leer; escribir solo lo que falta; después, comprobar</b>. Gracias a eso, asegurar el perfil diez veces seguidas deja la OLT igual que asegurarlo una.</p><p>Hay un tercer eje además de la marca: el <b>firmware</b>, el programa interno de la OLT. La marca A con firmware <code>A-5.2</code> y con <code>A-5.3</code> acepta los mismos perfiles, pero un firmware nuevo puede pedir un parámetro más o rechazar uno viejo. Por eso el traductor no es «marca A» sino «marca A, firmware <code>A-5.2</code>», y la batería de pruebas de contrato del capítulo 6 incluye generar los perfiles de todos los planes con cada versión. Un plan que no se puede traducir para una OLT se detecta en las pruebas, no en el alta de un cliente.</p><p>Pruébalo: arma el plan y mira lo que genera cada <i>driver</i>.</p></div><div class="lab" id="09-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Editor de plantillas</h3></div><p class="hint">Elige la velocidad, el tipo de equipo y los servicios, y cambia las VLAN. A la izquierda queda la plantilla YAML y a la derecha, en vivo, lo que generan el <i>driver</i> de la marca A y el de la marca B para una ONT nueva. Mira qué perfiles ya existen en cada OLT y cuáles hay que crear. Después pon la voz en la misma VLAN que Internet y mira qué dice el validador.</p><style>
+[id="09-lab-1"] .g9a-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px}
+[id="09-lab-1"] .g9a-pane{border:1px solid var(--line);border-radius:8px;background:var(--paper);min-width:0;display:grid;grid-template-rows:auto 1fr}
+[id="09-lab-1"] .g9a-pane h4{margin:0;padding:8px 10px;font:600 .8rem var(--f-display);letter-spacing:.04em;border-bottom:1px solid var(--line);color:var(--muted)}
+[id="09-lab-1"] .g9a-pane pre{margin:0;padding:8px 10px;font:500 .78rem/1.5 var(--f-mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+[id="09-lab-1"] .g9a-pane pre .c{color:var(--muted)}
+[id="09-lab-1"] .g9a-pane pre .n{color:var(--good);font-weight:600}
+[id="09-lab-1"] .g9a-pane pre .x{color:var(--warm);font-weight:600}
+[id="09-lab-1"] .g9a-fila{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;font:500 .86rem var(--f-display)}
+[id="09-lab-1"] .g9a-fila label{display:inline-flex;gap:6px;align-items:center}
+[id="09-lab-1"] .g9a-vl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));gap:8px}
+[id="09-lab-1"] .g9a-vl label{display:grid;gap:2px;font:500 .8rem var(--f-display);color:var(--muted)}
+[id="09-lab-1"] .g9a-vl input{font:600 .9rem var(--f-mono);padding:4px 6px;border:1px solid var(--line);border-radius:5px;background:var(--card);color:var(--ink);width:100%;box-sizing:border-box}
+[id="09-lab-1"] .g9a-vl input[aria-invalid="true"]{border-color:var(--warm);color:var(--warm)}
+[id="09-lab-1"] .g9a-vl input:disabled{opacity:.45}
+</style>
+<div class="g9a-fila">
+  <label>Plan <select id="g9a-plan" aria-label="Velocidad del plan">
+    <option value="200">Hogar 200</option><option value="500" selected>Hogar 500</option><option value="1000">Hogar 1000</option>
+  </select></label>
+  <span class="btns" role="group" aria-label="Tipo de equipo">
+    <button type="button" id="g9a-hgu" aria-pressed="true">HGU (con router)</button>
+    <button type="button" id="g9a-sfu" aria-pressed="false">SFU (puente)</button>
+  </span>
+  <label><input type="checkbox" id="g9a-voz" checked> Voz</label>
+  <label><input type="checkbox" id="g9a-tv"> TV</label>
+</div>
+<div class="g9a-vl">
+  <label>VLAN Internet<input type="number" id="g9a-v-inet" value="100" min="1" max="4094" aria-label="VLAN de Internet"></label>
+  <label>VLAN voz<input type="number" id="g9a-v-voz" value="30" min="1" max="4094" aria-label="VLAN de voz"></label>
+  <label>VLAN gestión<input type="number" id="g9a-v-gest" value="50" min="1" max="4094" aria-label="VLAN de gestión"></label>
+  <label>VLAN TV (multicast)<input type="number" id="g9a-v-tv" value="40" min="1" max="4094" aria-label="VLAN de TV"></label>
+</div>
+<div class="g9a-grid">
+  <div class="g9a-pane"><h4>Plantilla del gestor (YAML)</h4><pre id="g9a-yaml"></pre></div>
+  <div class="g9a-pane"><h4>Driver marca A → OLT-NORTE-1</h4><pre id="g9a-a"></pre></div>
+  <div class="g9a-pane"><h4>Driver marca B → OLT-NORTE-3</h4><pre id="g9a-b"></pre></div>
+</div>
+<div class="readout texto" id="g9a-out" aria-live="polite"></div>
+<p class="hint">La sintaxis de las marcas A y B es la inventada del curso. Las OLT ya tienen los perfiles publicados de cada plan; si la plantilla no coincide con ninguno, el driver crea una versión nueva.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Traduce una plantilla a dos marcas con Python</h3></div><p>Vas a escribir un traductor mínimo, sin el resto del gestor: lee una plantilla YAML y genera los comandos de la marca A y de la marca B del curso para una ONT. Necesitas Python 3.11 o más nuevo y la biblioteca PyYAML. Guarda el programa como <code>traducir_plan.py</code> en una carpeta vacía.</p><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>python -m pip install pyyaml</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python traducir_plan.py</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>python3 -m pip install pyyaml</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 traducir_plan.py</code><button type="button" class="copiar">Copiar</button></div></div></div><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">import hashlib, json</span>
+<span class="ln">import yaml</span>
+<span class="ln"></span>
+<span class="ln">PLANTILLA = """</span>
+<span class="ln">plan: hogar-500-voz</span>
+<span class="ln">version: 3</span>
+<span class="ln">servicios:</span>
+<span class="ln">  internet: {vlan: 100, clase: mejor-esfuerzo, techo_subida_mbps: 550}</span>
+<span class="ln">  voz:      {vlan: 30,  clase: asegurada, asegurado_mbps: 2}</span>
+<span class="ln">  gestion:  {vlan: 50,  clase: asegurada, asegurado_mbps: 2}</span>
+<span class="ln">"""</span>
+<span class="ln"></span>
+<span class="ln">def validar(p):</span>
+<span class="ln">    vlans = [s["vlan"] for s in p["servicios"].values()]</span>
+<span class="ln">    assert all(1 &lt;= v &lt;= 4094 for v in vlans), "VLAN fuera de rango"</span>
+<span class="ln">    assert len(vlans) == len(set(vlans)), "dos servicios en la misma VLAN"</span>
+<span class="ln"></span>
+<span class="ln">def huella(texto):</span>
+<span class="ln">    return hashlib.sha256(texto.encode()).hexdigest()[:6]</span>
+<span class="ln"></span>
+<span class="ln">def marca_a(p, puerto, numero, serie):</span>
+<span class="ln">    nombre = f"{p['plan']}-v{p['version']}"</span>
+<span class="ln">    lineas = [f"profile add {nombre}"]</span>
+<span class="ln">    for i, (srv, s) in enumerate(p["servicios"].items(), start=1):</span>
+<span class="ln">        tcont = 1 if s["clase"] == "asegurada" else 2</span>
+<span class="ln">        lineas.append(f"profile {nombre} gem {i} vlan {s['vlan']} tcont {tcont}  # {srv}")</span>
+<span class="ln">    lineas.append(f"ont add {puerto} {numero} sn {serie} profile {nombre}")</span>
+<span class="ln">    return nombre, lineas</span>
+<span class="ln"></span>
+<span class="ln">def marca_b(p, puerto, numero, serie):</span>
+<span class="ln">    nombre = f"{p['plan']}-v{p['version']}"</span>
+<span class="ln">    lineas = [f"service-profile {nombre} create"]</span>
+<span class="ln">    lineas.append(f"onu set {puerto}:{numero} serial {serie} service-profile {nombre}")</span>
+<span class="ln">    for srv, s in p["servicios"].items():</span>
+<span class="ln">        lineas.append(f"onu {puerto}:{numero} service {srv} vlan {s['vlan']}")</span>
+<span class="ln">    return nombre, lineas</span>
+<span class="ln"></span>
+<span class="ln">plan = yaml.safe_load(PLANTILLA)</span>
+<span class="ln">validar(plan)</span>
+<span class="ln">print("huella de la plantilla:", huella(json.dumps(plan, sort_keys=True)))</span>
+<span class="ln">for marca, (nombre, lineas) in {</span>
+<span class="ln">    "A": marca_a(plan, "0/5/3", 9, "EJMP0003A0F1"),</span>
+<span class="ln">    "B": marca_b(plan, "1/1/3", 6, "EJMP0003B001"),</span>
+<span class="ln">}.items():</span>
+<span class="ln">    print(f"\n# marca {marca}: perfil {nombre}, huella {huella(chr(10).join(lineas))}")</span>
+<span class="ln">    print("\n".join(lineas))</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 46 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><ol class="steps"><li><span>Corre el programa y compara las dos salidas: la misma plantilla, dos formas de escribirla.</span></li><li><span>Cambia <code>vlan: 30</code> por <code>vlan: 100</code> en la voz y vuelve a correrlo.</span></li><li><span>Devuelve la VLAN a 30, cambia <code>version: 3</code> por <code>version: 4</code> y mira qué pasa con el nombre del perfil y con las huellas.</span></li></ol><p><b>Qué observar:</b> la huella de la plantilla no cambia si cambias el orden de los servicios en el texto (por el <code>sort_keys</code>), pero sí si cambias cualquier valor; con eso el gestor sabe si dos perfiles son «el mismo» sin compararlos campo por campo. El validador detiene la plantilla con dos servicios en la misma VLAN antes de que llegue a ninguna OLT. La sintaxis de las marcas A y B es la inventada del curso: con una OLT real, cada línea sale del manual del fabricante, y la estructura del programa es la misma.</p></div></section>
+<section><h2>Versiones de plantilla: los clientes que se quedan atrás</h2><div class="prose"><p>Un plan cambia con los años. Fibra Ejemplo sube el techo de subida, agrega la TV en la VLAN 40, cambia la clase de la gestión. Cada cambio de la plantilla es una <b>versión</b> nueva: el campo <code>version</code> sube de 2 a 3 y el archivo viejo no se borra, porque hay clientes que todavía lo tienen.</p><p>Esa es la parte que una planilla nunca resuelve: <b>saber qué versión tiene cada cliente</b>. En el gestor, el inventario del capítulo 7 guarda, para cada servicio, el plan y la versión con que se configuró (en la columna del estado observado) y el plan y la versión que debería tener (en la del estado deseado). Cuando sale <code>hogar-500</code> versión 3, el deseado de todos los clientes de ese plan pasa a 3, pero el observado sigue en 2 hasta que el gestor los migra. La diferencia entre las dos columnas es, literalmente, la lista de trabajo.</p><p>Las versiones tienen otra ventaja: dicen <b>qué tipo de cambio</b> es. Una convención útil, inspirada en el <b>versionado semántico</b> (<i>semantic versioning</i>), separa dos clases:</p><ul><li><b>Cambios compatibles</b>: un techo un poco más alto, una prioridad distinta. Se aplican sobre el servicio en marcha, el cliente no lo nota y se pueden migrar a todos sin apuro.</li><li><b>Cambios que cortan</b>: una VLAN distinta, un servicio que cambia de puerto en la ONT. Durante unos segundos la casa pierde ese servicio, a veces hay que tocar también el <b>BNG</b> (<i>Broadband Network Gateway</i>, pasarela de red de banda ancha) o la plataforma de voz, y conviene hacerlos de madrugada, por lotes y con aviso.</li></ul><p>Mira qué pasa con los clientes cuando la plantilla cambia.</p></div><div class="lab" id="09-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Nueva versión</h3></div><p class="hint">Elige qué cambia en la plantilla de «Hogar 500»: el techo de subida, la VLAN de gestión o la TV. Mira cuántos clientes de cada OLT quedan en la versión vieja y qué lote propone el gestor para empezar. Después migra lote por lote, sube la tasa de fallas y mira cuándo se detiene solo.</p><style>
+[id="09-lab-2"] .g9b-fila{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;font:500 .86rem var(--f-display)}
+[id="09-lab-2"] .g9b-olts{display:grid;gap:3px;font:500 .74rem var(--f-mono)}
+[id="09-lab-2"] .g9b-r{display:grid;grid-template-columns:96px 22px 1fr 44px;gap:6px;align-items:center}
+[id="09-lab-2"] .g9b-r .m{color:var(--muted);text-align:center;border:1px solid var(--line);border-radius:4px;font-size:.7rem}
+[id="09-lab-2"] .g9b-r .tr{display:flex;height:12px;border-radius:3px;overflow:hidden;background:var(--grid)}
+[id="09-lab-2"] .g9b-r .tr i{display:block;height:100%}
+[id="09-lab-2"] .g9b-r .tr .nv{background:var(--good)}
+[id="09-lab-2"] .g9b-r .tr .fa{background:var(--warm)}
+[id="09-lab-2"] .g9b-r .n{text-align:right;color:var(--muted)}
+[id="09-lab-2"] .g9b-r.lote .nm{color:var(--accent);font-weight:700}
+[id="09-lab-2"] .g9b-olas{display:flex;flex-wrap:wrap;gap:6px;font:600 .78rem var(--f-display)}
+[id="09-lab-2"] .g9b-olas span{padding:4px 8px;border-radius:5px;border:1px solid var(--line);color:var(--muted)}
+[id="09-lab-2"] .g9b-olas span.hecha{background:var(--good-soft);color:var(--good);border-color:var(--good)}
+[id="09-lab-2"] .g9b-olas span.ahora{border-color:var(--accent);color:var(--accent)}
+[id="09-lab-2"] .g9b-olas span.parada{background:var(--warm-soft);color:var(--warm);border-color:var(--warm)}
+</style>
+<div class="g9b-fila">
+  <label>Cambio en «Hogar 500» <select id="g9b-cambio" aria-label="Qué cambia en la plantilla">
+    <option value="techo">techo de subida 550 → 600 Mbps</option>
+    <option value="vlan">VLAN de gestión 50 → 52</option>
+    <option value="tv">agregar la TV (VLAN 40)</option>
+  </select></label>
+</div>
+<div class="ctls">
+  <label class="ctl">Fallas por cliente en la marca A <output id="g9b-fav">0 %</output><input type="range" id="g9b-fa" min="0" max="10" step="0.5" value="0" aria-label="Porcentaje de fallas en la marca A"></label>
+  <label class="ctl">Fallas por cliente en la marca B <output id="g9b-fbv">0 %</output><input type="range" id="g9b-fb" min="0" max="10" step="0.5" value="0" aria-label="Porcentaje de fallas en la marca B"></label>
+  <label class="ctl">Umbral para detenerse <output id="g9b-uv">2 %</output><input type="range" id="g9b-u" min="0.5" max="10" step="0.5" value="2" aria-label="Umbral de fallas para detener el despliegue"></label>
+</div>
+<div class="g9b-olas" id="g9b-olas"></div>
+<div class="btns"><button type="button" class="primary" id="g9b-sig">Migrar el siguiente lote</button><button type="button" id="g9b-atras">Volver el lote atrás</button><button type="button" id="g9b-rei">Empezar de nuevo</button></div>
+<div class="g9b-olts" id="g9b-olts" aria-label="Clientes de Hogar 500 por OLT: en verde los migrados a la versión nueva, en naranja los que fallaron"></div>
+<div class="readout texto" id="g9b-out" aria-live="polite"></div>
+<p class="hint">Las 20 OLT de las centrales Norte, Centro y Sur con sus clientes de «Hogar 500» (números de ejemplo). La A y la B al lado de cada OLT son su marca. Las fallas se sortean en cada lote.</p></div></section>
+<section><h2>Cambiar una plantilla para miles de clientes</h2><div class="prose"><p>Cambiar una plantilla en el archivo toma un minuto. Llevar el cambio a todos los clientes de ese plan en las 20 OLT de las centrales Norte, Centro y Sur, que son miles, es otra cosa. La forma segura tiene cuatro piezas:</p><p><b>Piloto.</b> El primer lote es chico y elegido a propósito: unas pocas decenas de clientes, de <b>las dos marcas</b> y de los firmwares que hay en la red, idealmente en una OLT donde el equipo del NOC pueda mirar de cerca. Un cambio que funciona en la marca A y falla en la B se descubre con 20 clientes y no con 2.000.</p><p><b>Lotes que crecen.</b> Si el piloto sale bien, el siguiente lote es más grande (el 10 %, después el 25 %, después el resto), siempre <b>una OLT a la vez por trabajador</b>, porque la OLT es la que pone el límite: el capítulo 10 explica por qué dos trabajos no deben configurar la misma OLT a la vez.</p><p><b>Verificación después de cada lote.</b> No alcanza con que el comando se haya aceptado. Después de cada lote, el gestor lee las ONT migradas y comprueba lo que se puede comprobar: que la ONT sigue en línea, que su potencia no cambió, que tiene el perfil nuevo. Si la plataforma lo permite, también mira señales de los otros sistemas, como las sesiones del BNG de esas casas.</p><p><b>Una regla para detenerse.</b> Antes de empezar se fija un <b>umbral de error</b>: por ejemplo, si más del 2 % de un lote falla, el despliegue se detiene solo y espera a una persona. Detenerse no es fracasar; es lo que evita que un error en la plantilla llegue a todos.</p></div><figure class="fig fig-esquema" id="09-diagrama-4"><div class="lienzo"><svg viewBox="0 0 960 380" style="min-width:740px" role="img" aria-label="Un cambio de plantilla en olas. De izquierda a derecha, cuatro olas: piloto de unos 20 clientes de las dos marcas, 10 por ciento, 25 por ciento y el resto. Entre una ola y la siguiente hay una compuerta de verificación: ONT en línea, potencia igual y perfil nuevo leído de vuelta. Si una compuerta encuentra más fallas que el umbral, una flecha baja a detener y avisar, con la opción de volver los clientes del lote a la versión anterior. Debajo de cada ola, cuántos clientes quedan en la versión vieja y en la nueva.">
+  <defs>
+    <marker id="g9d-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="fl-muted"/></marker>
+    <marker id="g9d-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+  </defs>
+  
+  <g>
+    <rect x="20" y="40" width="150" height="86" rx="10" class="c-red"/>
+    <text x="95" y="66" text-anchor="middle" class="t t-b">Piloto</text>
+    <text x="95" y="86" text-anchor="middle" class="t t-s">unos 20 clientes</text>
+    <text x="95" y="104" text-anchor="middle" class="t t-s">marcas A y B,</text>
+    <text x="95" y="118" text-anchor="middle" class="t t-s">cada firmware</text>
+
+    <rect x="270" y="40" width="150" height="86" rx="10" class="c-red"/>
+    <text x="345" y="72" text-anchor="middle" class="t t-b">Ola 2</text>
+    <text x="345" y="94" text-anchor="middle" class="t t-s">10 % de los clientes</text>
+
+    <rect x="520" y="40" width="150" height="86" rx="10" class="c-red"/>
+    <text x="595" y="72" text-anchor="middle" class="t t-b">Ola 3</text>
+    <text x="595" y="94" text-anchor="middle" class="t t-s">25 %</text>
+
+    <rect x="770" y="40" width="170" height="86" rx="10" class="c-red"/>
+    <text x="855" y="72" text-anchor="middle" class="t t-b">Ola 4</text>
+    <text x="855" y="94" text-anchor="middle" class="t t-s">el resto</text>
+  </g>
+  
+  <g>
+    <line x1="170" y1="83" x2="196" y2="83" class="ln" style="stroke-width:2"/>
+    <rect x="196" y="58" width="50" height="50" rx="6" class="c-enl" transform="rotate(45 221 83)"/>
+    <text x="221" y="88" text-anchor="middle" class="t t-xs t-b">✓</text>
+    <line x1="246" y1="83" x2="266" y2="83" class="ln" style="stroke-width:2" marker-end="url(#g9d-fl)"/>
+
+    <line x1="420" y1="83" x2="446" y2="83" class="ln" style="stroke-width:2"/>
+    <rect x="446" y="58" width="50" height="50" rx="6" class="c-enl" transform="rotate(45 471 83)"/>
+    <text x="471" y="88" text-anchor="middle" class="t t-xs t-b">✓</text>
+    <line x1="496" y1="83" x2="516" y2="83" class="ln" style="stroke-width:2" marker-end="url(#g9d-fl)"/>
+
+    <line x1="670" y1="83" x2="696" y2="83" class="ln" style="stroke-width:2"/>
+    <rect x="696" y="58" width="50" height="50" rx="6" class="c-enl" transform="rotate(45 721 83)"/>
+    <text x="721" y="88" text-anchor="middle" class="t t-xs t-b">✓</text>
+    <line x1="746" y1="83" x2="766" y2="83" class="ln" style="stroke-width:2" marker-end="url(#g9d-fl)"/>
+  </g>
+  <text x="470" y="24" text-anchor="middle" class="t t-s k-enl">compuerta: ONT en línea · potencia igual · perfil nuevo leído de vuelta</text>
+
+  
+  <path d="M471 118 V196" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g9d-fl-apl)"/>
+  <text x="482" y="160" class="t t-s k-apl">fallas &gt; umbral (por ejemplo, 2 %)</text>
+  <rect x="330" y="200" width="290" height="58" rx="10" class="c-apl"/>
+  <text x="475" y="224" text-anchor="middle" class="t t-b">Detener y avisar</text>
+  <text x="475" y="244" text-anchor="middle" class="t t-s">opción: volver el lote a la versión anterior</text>
+
+  
+  <text x="20" y="292" class="t t-xs t-b t-m">CLIENTES EN CADA VERSIÓN AL TERMINAR LA OLA</text>
+  <g>
+    <rect x="20" y="302" width="150" height="16" rx="3" class="caja"/><rect x="20" y="302" width="2" height="16" class="c-enl"/>
+    <text x="20" y="336" class="t t-s t-m">v2: 99,9 % · v3: 0,1 %</text>
+    <rect x="270" y="302" width="150" height="16" rx="3" class="caja"/><rect x="270" y="302" width="16" height="16" class="c-enl"/>
+    <text x="270" y="336" class="t t-s t-m">v2: 90 % · v3: 10 %</text>
+    <rect x="520" y="302" width="150" height="16" rx="3" class="caja"/><rect x="520" y="302" width="53" height="16" class="c-enl"/>
+    <text x="520" y="336" class="t t-s t-m">v2: 65 % · v3: 35 %</text>
+    <rect x="770" y="302" width="170" height="16" rx="3" class="caja"/><rect x="770" y="302" width="170" height="16" class="c-enl"/>
+    <text x="770" y="336" class="t t-s t-m">v3: 100 %</text>
+  </g>
+  <text x="480" y="368" text-anchor="middle" class="t t-s t-m">Cada ola espera a que su compuerta pase; una OLT a la vez por trabajador.</text>
+</svg></div><figcaption><b>Un cambio de plantilla en olas.</b> De izquierda a derecha, cuatro olas: piloto (unos 20 clientes de las dos marcas), 10 %, 25 % y el resto. Entre una ola y la siguiente hay una compuerta de verificación: ONT en línea, potencia igual y perfil nuevo leído de vuelta. Si una compuerta encuentra más fallas que el umbral, una flecha rosada baja a «detener y avisar», con la opción de volver los clientes del lote a la versión anterior. Debajo de cada ola, cuántos clientes quedan en la versión vieja y en la nueva.</figcaption></figure><div class="caso"><b>Un caso real</b><p>Un operador FTTH de la región cambió el perfil de una marca de OLT para mejorar la prioridad de la voz y lo aplicó a todas las OLT de esa marca en una noche, directo en el perfil compartido. En los firmwares nuevos funcionó; en una versión vieja, el equipo aceptó el comando pero dejó a las ONT con el canal de voz sin turno asegurado, y los teléfonos empezaron a cortarse al día siguiente, en horario de llamadas. Volver atrás llevó otra noche. Desde entonces ese operador no modifica un perfil compartido: crea uno nuevo con la versión en el nombre, lo prueba en un piloto por cada firmware de la red y mueve a los clientes por lotes.</p></div></section>
+<section><h2>Lo que la OLT no configura: la velocidad que siente el cliente</h2><div class="prose"><p>Queda una pregunta que el área comercial siempre hace: si el plan es de 500 Mbps, ¿dónde está ese 500 en la OLT? La respuesta corta es que <b>no está</b>, o no está como límite.</p><p>La OLT pone un <b>techo</b> generoso a la subida de Internet en la PON (los 550 Mbps de la plantilla) y reparte turnos, pero el límite exacto que siente el cliente, los 500 de bajada y los 250 de subida, lo aplica el BNG, el equipo que abre la sesión de cada casa hacia Internet, con una <b>política</b> (<i>policy</i>) por plan: <code>PLAN-200</code>, <code>PLAN-500</code>. Es una decisión de diseño de Fibra Ejemplo, explicada en el curso <a href="https://aaramirez.github.io/olt/temario.html" target="_blank" rel="noopener">OLT</a>, y tiene una ventaja clara: una promoción de «doble velocidad por un mes» se resuelve en el BNG, sin tocar ninguna OLT. Cómo se cambia esa política en caliente está en el curso <a href="https://aaramirez.github.io/bng/temario.html" target="_blank" rel="noopener">BNG</a>, y el software que lo hace, en <a href="https://aaramirez.github.io/automatizacion-del-bng/temario.html" target="_blank" rel="noopener">Automatizar el BNG</a>.</p><p>Por eso la plantilla del gestor guarda la velocidad comercial como dato <b>informativo</b>: el gestor no la configura, pero la conoce, para mostrarla en la pantalla y para que el servicio de órdenes sepa qué parte de un cambio de plan va a la OLT y qué parte va al RADIUS y al BNG. El capítulo 13 arma esa división completa.</p></div><div class="ml"><b>En la práctica</b><p>Cuando alguien pide «crear el plan de 750 megas para mañana», la pregunta útil para el equipo del gestor es cuál de las tres piezas cambia. Si solo cambia la velocidad comercial, es un trabajo del BNG y el gestor solo agrega una plantilla que reutiliza el techo de 1000. Si cambia el techo de la PON o un servicio, es una plantilla nueva, su traducción para cada marca y firmware, la batería de pruebas y un piloto. Saberlo de antemano evita prometer en un día lo que lleva una semana.</p></div><div class="prose"><p>El plan de 500 Mbps de Carmen, entonces, vive en cuatro lugares: en el catálogo del BSS como producto, en el OSS como <code>acceso-500-250</code>, en el gestor como <code>hogar-500-voz</code> versión 3 y en el BNG como <code>PLAN-500</code>. Lo que hace este capítulo es que, al menos en la red de acceso, exista <b>una sola fuente</b>.</p><p>La idea que queda: <b>el plan se escribe una vez en el idioma del gestor; los perfiles de cada marca son una traducción generada, no una copia a mano.</b></p></div><div class="quiz"><h3>Pruébate</h3><details><summary>¿Qué dice una plantilla del gestor y qué no dice?</summary><p>Dice los servicios, sus VLAN, la clase de turno, el techo de subida en la PON, el tipo de equipo y la velocidad comercial como dato informativo. No dice comandos ni nombres de perfiles de ninguna marca, ni datos de una casa (serie, posición, etiqueta de cliente).</p></details><details><summary>¿Qué cambia en la OLT cuando Elena pasa de Hogar 200 a Hogar 500?</summary><p>Solo el techo de subida de Internet en la PON (de 220 a 550 Mbps), que en la marca A es un perfil distinto. La velocidad que ella siente la cambia el BNG con su política.</p></details><details><summary>¿Qué son los cuatro pasos de «asegurar el perfil»?</summary><p>Leer los perfiles de la OLT, compararlos por su huella con lo que genera la plantilla, crear solo el que falta y asignarlo a la ONT verificando después.</p></details><details><summary>La marca B no deja modificar un perfil en uso. ¿Cómo se lleva a sus clientes a la versión nueva de un plan?</summary><p>Se crea un perfil nuevo con la versión en el nombre (por ejemplo <code>hogar-500-v4</code>) y se mueve a los clientes a ese perfil por lotes; el viejo se borra cuando ya nadie lo usa.</p></details><details><summary>¿Por qué el piloto de un cambio de plantilla debe incluir las dos marcas y los distintos firmwares?</summary><p>Porque la traducción es distinta para cada combinación, y un error que solo aparece en una de ellas se descubre con pocos clientes en lugar de con miles.</p></details><details><summary>¿Para qué sirve guardar la versión de la plantilla en el estado deseado y en el observado?</summary><p>Para saber qué clientes quedaron en la versión vieja: la diferencia entre las dos columnas es la lista de clientes que falta migrar.</p></details></div><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es un esquema JSON (JSON Schema) y cómo se usa para validar archivos YAML?<small>Pista: busca «JSON Schema validar YAML Python».</small></li><li>¿Qué es Jinja2 y por qué muchas herramientas de automatización de redes generan configuraciones con plantillas de texto?<small>Pista: busca «Jinja2 network configuration templates».</small></li><li>¿Qué garantiza y qué no garantiza una función de resumen como SHA-256 cuando se usa para comparar dos configuraciones?<small>Pista: busca «función hash colisiones SHA-256».</small></li><li>¿Qué es un despliegue «canario» y de dónde viene el nombre?<small>Pista: busca «canary deployment origen del término».</small></li><li>¿Qué diferencia hay entre una VLAN de servicio por cliente (1:1) y una por servicio (N:1)?<small>Pista: busca «VLAN 1:1 vs N:1 GPON».</small></li></ol></div><div class="vids"><span>Para saber más</span><a class="vid" href="https://aaramirez.github.io/olt/temario.html" target="_blank" rel="noopener">Perfiles de la OLT, en «OLT: la cabecera de la red de fibra» <small>curso</small></a><a class="vid" href="https://aaramirez.github.io/telco/43-cambio-de-plan.html" target="_blank" rel="noopener">Cambio de plan, capítulo 43 de Cómo funciona un telco <small>lectura</small></a><a class="vid" href="https://yaml.org/spec/1.2.2/" target="_blank" rel="noopener">Especificación de YAML 1.2.2 (inglés) <small>norma</small></a><a class="vid" href="https://semver.org/lang/es/" target="_blank" rel="noopener">Versionado semántico <small>referencia</small></a><a class="vid" href="https://jinja.palletsprojects.com/en/stable/templates/" target="_blank" rel="noopener">Documentación de plantillas de Jinja (inglés) <small>referencia</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const VEL={200:[200,100,220],500:[500,250,550],1000:[1000,500,1100]};
+  // versiones publicadas de cada plan (huella de la plantilla por defecto)
+  const PUB={'hogar-200':2,'hogar-200-voz':2,'hogar-500':3,'hogar-500-voz':3,'hogar-1000':1,'hogar-1000-voz':1};
+  // qué perfiles existen ya en cada OLT
+  const EN_A=['hogar-200-v2','hogar-200-voz-v2','hogar-500-v3','hogar-500-voz-v3','hogar-1000-v1'];
+  const EN_B=['hogar-200-v2','hogar-500-v3','hogar-500-voz-v3'];
+  let equipo='hgu';
+  const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  function huella(s){let h=5381;for(let i=0;i<s.length;i++)h=((h<<5)+h+s.charCodeAt(i))>>>0;return ('000000'+h.toString(16)).slice(-6);}
+  function leer(){
+    const v=+$('#g9a-plan').value, voz=$('#g9a-voz').checked, tv=$('#g9a-tv').checked;
+    const vl={inet:+$('#g9a-v-inet').value,voz:+$('#g9a-v-voz').value,gest:+$('#g9a-v-gest').value,tv:+$('#g9a-v-tv').value};
+    return {v,voz,tv,vl};
+  }
+  function render(){
+    const p=leer(), [baj,sub,techo]=VEL[p.v];
+    $('#g9a-v-voz').disabled=!p.voz; $('#g9a-v-tv').disabled=!p.tv;
+    let id='hogar-'+p.v+(p.voz?'-voz':'')+(p.tv?'-tv':'');
+    // servicios
+    const srv=[['internet',p.vl.inet,'mejor-esfuerzo',techo]];
+    if(p.voz)srv.push(['voz',p.vl.voz,'asegurada',2]);
+    srv.push(['gestion',p.vl.gest,'asegurada',2]);
+    if(p.tv)srv.push(['tv',p.vl.tv,'multicast',0]);
+    // validación
+    const errores=[];const vistos={};
+    srv.forEach(s=>{const inp={internet:'#g9a-v-inet',voz:'#g9a-v-voz',gestion:'#g9a-v-gest',tv:'#g9a-v-tv'}[s[0]];
+      const ok=Number.isInteger(s[1])&&s[1]>=1&&s[1]<=4094; $(inp).setAttribute('aria-invalid',ok?'false':'true');
+      if(!ok)errores.push('la VLAN de '+s[0]+' ('+s[1]+') está fuera de 1 a 4094');
+      if(vistos[s[1]]){errores.push(s[0]+' y '+vistos[s[1]]+' comparten la VLAN '+s[1]);$(inp).setAttribute('aria-invalid','true');}
+      vistos[s[1]]=s[0];});
+    // ¿coincide con la versión publicada?
+    const defecto=p.vl.inet===100&&(!p.voz||p.vl.voz===30)&&p.vl.gest===50&&(!p.tv||p.vl.tv===40)&&equipo==='hgu';
+    const canon=JSON.stringify({id,equipo,srv});
+    const h=huella(canon);
+    const publicado=PUB[id]!==undefined;
+    let ver=publicado?(defecto?PUB[id]:PUB[id]+1):1;
+    // yaml
+    let y='plan: '+id+'\nversion: '+ver+(publicado&&!defecto?'   # cambió: versión nueva':'')+'\nvelocidad:   # la aplica el BNG\n  bajada_mbps: '+baj+'\n  subida_mbps: '+sub+'\nequipo: '+equipo+'\nservicios:\n';
+    srv.forEach(s=>{y+='  '+s[0]+':\n    vlan: '+s[1]+'\n    clase: '+s[2]+'\n'+(s[0]==='internet'?'    techo_subida_mbps: '+s[3]+'\n':s[2]==='asegurada'?'    asegurado_mbps: 2\n':'');});
+    $('#g9a-yaml').innerHTML=esc(y).replace(/(# .*)/g,'<span class="c">$1</span>');
+    if(errores.length){
+      $('#g9a-a').innerHTML='<span class="x">El validador detuvo la plantilla:\nno se genera nada.</span>';
+      $('#g9a-b').innerHTML='<span class="x">Nada llega a la OLT.</span>';
+      $('#g9a-out').innerHTML='<span class="warn">Plantilla rechazada: '+errores.join('; ')+'.</span><span>Así el error se ve al cargar el archivo, no cuando el cliente se queda sin teléfono.</span>';
+      return;
+    }
+    const nom=id+'-v'+ver;
+    const exA=defecto&&EN_A.includes(nom), exB=defecto&&EN_B.includes(nom);
+    // marca A
+    let a=[];
+    if(exA)a.push('<span class="c"># perfil '+nom+': ya existe, huella '+h+' → se reutiliza</span>');
+    else{a.push('<span class="c"># perfil '+nom+': falta → se crea una vez</span>','<span class="n">config</span>','<span class="n">profile add '+nom+' equipo '+equipo+'</span>');
+      srv.forEach((s,i)=>{const t=s[2]==='multicast'?'':(' tcont '+(s[2]==='asegurada'?1:2));
+        a.push('<span class="n">profile '+nom+(s[2]==='multicast'?' multicast vlan '+s[1]:' gem '+(i+1)+' vlan '+s[1]+t+(s[0]==='internet'?' techo '+s[3]:' asegurado 2'))+'</span>');});
+      a.push('<span class="n">commit</span>','<span class="n">quit</span>');}
+    a.push('<span class="c"># el alta de la casa:</span>','ont add 0/5/3 9 sn EJMP0003A0F1 profile '+nom);
+    $('#g9a-a').innerHTML=a.join('\n');
+    // marca B
+    let b=[];
+    if(exB)b.push('<span class="c"># service-profile '+nom+': ya existe → se reutiliza</span>');
+    else b.push('<span class="c"># service-profile '+nom+': falta → se crea</span>','<span class="n">service-profile '+nom+' create type '+equipo+'</span>');
+    b.push('<span class="c"># el alta de la casa (canales en cada ONT):</span>','onu set 1/1/3:6 serial EJMP0003B001 service-profile '+nom,'onu 1/1/3:6 tcont 1 asegurado '+(2*srv.filter(x=>x[2]==='asegurada').length),'onu 1/1/3:6 tcont 2 techo '+techo);
+    srv.forEach(s=>{b.push(s[2]==='multicast'?'onu 1/1/3:6 multicast vlan '+s[1]:'onu 1/1/3:6 service '+s[0]+' vlan '+s[1]+' tcont '+(s[2]==='asegurada'?1:2));});
+    $('#g9a-b').innerHTML=b.join('\n');
+    const lA=1, lB=3+srv.length;
+    $('#g9a-out').innerHTML=
+      '<span class="big">'+(!publicado?'Plan nuevo, todavía sin publicar: '+id+' versión 1':defecto?'Coincide con la versión publicada '+ver+' de '+id:'Es una plantilla distinta: sería la versión '+ver+' de '+id)+' · huella '+h+'</span>'+
+      '<span>Marca A: '+(exA?'reutiliza el perfil':'crea el perfil '+nom+' una vez')+'; cada alta es '+lA+' línea.</span>'+
+      '<span>Marca B: '+(exB?'reutiliza el perfil':'crea el perfil '+nom)+'; cada alta son '+lB+' líneas, porque los canales se escriben en cada ONT.</span>'+
+      '<span>Velocidad '+baj+'/'+sub+' Mbps: no aparece en ningún comando de la OLT; la pone el BNG con su política.</span>';
+  }
+  function eq(e){equipo=e;$('#g9a-hgu').setAttribute('aria-pressed',e==='hgu');$('#g9a-sfu').setAttribute('aria-pressed',e==='sfu');render();}
+  $('#g9a-hgu').addEventListener('click',()=>eq('hgu'));
+  $('#g9a-sfu').addEventListener('click',()=>eq('sfu'));
+  ['#g9a-plan','#g9a-voz','#g9a-tv','#g9a-v-inet','#g9a-v-voz','#g9a-v-gest','#g9a-v-tv'].forEach(s=>{$(s).addEventListener('input',render);$(s).addEventListener('change',render);});
+  render();
+})();
+</script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const OLTS=[];
+  const base=[['NORTE',6],['CENTRO',7],['SUR',7]];
+  const marcasB={'NORTE-3':1,'NORTE-6':1,'CENTRO-2':1,'CENTRO-5':1,'SUR-3':1,'SUR-6':1};
+  const fwA={'NORTE-2':'A-5.3','CENTRO-4':'A-5.3','SUR-2':'A-5.3'};
+  let k=0;
+  base.forEach(([c,n])=>{for(let i=1;i<=n;i++){const id=c+'-'+i;k++;
+    const cli=c==='NORTE'&&i===1?120:300+((k*137)%520);
+    OLTS.push({id:'OLT-'+id,marca:marcasB[id]?'B':'A',fw:marcasB[id]?'B-21.4':(fwA[id]||'A-5.2'),cli});}});
+  const TOTAL=OLTS.reduce((s,o)=>s+o.cli,0);
+  const OLAS=[['Piloto',0],['10 %',0.10],['25 %',0.25],['Resto',1]];
+  let est;
+  function reiniciar(){est={ola:0,parado:false,mig:OLTS.map(()=>0),fal:OLTS.map(()=>0),ult:null,msg:''};render();}
+  function migrados(){return est.mig.reduce((a,b)=>a+b,0);}
+  // arma el lote de la ola actual
+  function lote(){
+    const res=OLTS.map(()=>0);
+    if(est.ola===0){
+      // piloto: unos 20 clientes, de cada combinación marca/firmware, en la OLT más chica de cada una
+      const combos={};OLTS.forEach((o,i)=>{const c=o.marca+o.fw;if(!combos[c]||o.cli<OLTS[combos[c]].cli)combos[c]=i;});
+      const ids=Object.values(combos);const por=Math.ceil(20/ids.length);ids.forEach(i=>res[i]=por);
+      return res;
+    }
+    const meta=Math.round(TOTAL*OLAS[est.ola][1]);
+    let falta=Math.max(0,meta-migrados());
+    if(OLAS[est.ola][1]===1)falta=TOTAL;
+    // reparte por OLT en proporción a lo que le queda
+    const quedan=OLTS.map((o,i)=>o.cli-est.mig[i]);const tq=quedan.reduce((a,b)=>a+b,0)||1;
+    OLTS.forEach((o,i)=>{res[i]=Math.min(quedan[i],Math.round(falta*quedan[i]/tq));});
+    return res;
+  }
+  function binom(n,p){let f=0;for(let j=0;j<n;j++)if(Math.random()<p)f++;return f;}
+  function siguiente(){
+    if(est.parado||est.ola>=OLAS.length)return;
+    const L=lote(), pa=+$('#g9b-fa').value/100, pb=+$('#g9b-fb').value/100, um=+$('#g9b-u').value/100;
+    let n=0,f=0,fB=0,nB=0;const fl=OLTS.map(()=>0);
+    OLTS.forEach((o,i)=>{const x=L[i];if(!x)return;const fx=binom(x,o.marca==='A'?pa:pb);fl[i]=fx;n+=x;f+=fx;if(o.marca==='B'){nB+=x;fB+=fx;}
+      est.mig[i]+=x-fx;est.fal[i]+=fx;});
+    est.ult={L,fl,n,f};
+    const tasa=n?f/n:0;
+    if(tasa>um){est.parado=true;est.msg='<span class="warn">Compuerta: '+f+' fallas en '+n+' clientes ('+(tasa*100).toFixed(1)+' %), más que el umbral de '+(um*100).toFixed(1)+' %. El despliegue se detuvo solo y espera a una persona.</span>'+(fB>0&&nB>0&&fB===f?'<span>Todas las fallas son de la marca B: el problema está en su traducción, no en la plantilla.</span>':'');}
+    else{est.msg='<span class="ok">Compuerta pasada: '+f+' fallas en '+n+' clientes ('+(tasa*100).toFixed(1)+' %).</span>';est.ola++;}
+    render();
+  }
+  function atras(){
+    if(!est.ult)return;const {L,fl}=est.ult;
+    OLTS.forEach((o,i)=>{est.mig[i]-=L[i]-fl[i];est.fal[i]-=fl[i];});
+    est.msg='<span>El último lote volvió a la versión anterior ('+est.ult.n+' clientes). Corrige el driver o la plantilla y vuelve a intentar desde esta ola.</span>';
+    est.ult=null;est.parado=false;render();
+  }
+  function render(){
+    $('#g9b-fav').textContent=(+$('#g9b-fa').value).toLocaleString('es')+' %';
+    $('#g9b-fbv').textContent=(+$('#g9b-fb').value).toLocaleString('es')+' %';
+    $('#g9b-uv').textContent=(+$('#g9b-u').value).toLocaleString('es')+' %';
+    const cam=$('#g9b-cambio').value;
+    const L=(!est.parado&&est.ola<OLAS.length)?lote():OLTS.map(()=>0);
+    $('#g9b-olas').innerHTML=OLAS.map((o,i)=>'<span class="'+(i<est.ola?'hecha':i===est.ola?(est.parado?'parada':'ahora'):'')+'">'+o[0]+'</span>').join('');
+    $('#g9b-olts').innerHTML=OLTS.map((o,i)=>{const nv=est.mig[i]/o.cli*100,fa=est.fal[i]/o.cli*100;
+      return '<div class="g9b-r'+(L[i]?' lote':'')+'"><span class="nm">'+o.id+'</span><span class="m" title="'+o.fw+'">'+o.marca+'</span><span class="tr"><i class="nv" style="width:'+nv+'%"></i><i class="fa" style="width:'+fa+'%"></i></span><span class="n">'+o.cli+'</span></div>';}).join('');
+    const m=migrados(), f=est.fal.reduce((a,b)=>a+b,0), nL=L.reduce((a,b)=>a+b,0);
+    const corta=cam==='vlan';
+    const info={techo:'Cambio compatible: el cliente no lo nota; se puede migrar de día.',vlan:'Cambio que corta: unos segundos sin gestión en cada casa, y hay que preparar la VLAN 52 en la agregación. Lotes de madrugada.',tv:'Cambio compatible para Internet y voz; en la marca B, como en todos, se crea un perfil nuevo y se mueve a los clientes.'}[cam];
+    $('#g9b-out').innerHTML=
+      '<span class="big">Versión nueva: '+m.toLocaleString('es')+' de '+TOTAL.toLocaleString('es')+' clientes · versión vieja: '+(TOTAL-m).toLocaleString('es')+(f?' · con falla: '+f:'')+'</span>'+
+      '<span>'+info+'</span>'+
+      (est.ola>=OLAS.length?'<span class="ok">Despliegue completo. El perfil viejo se puede borrar cuando ya no tenga clientes.</span>':
+       est.parado?'':'<span>Próximo lote ('+OLAS[est.ola][0]+'): '+nL.toLocaleString('es')+' clientes en '+L.filter(x=>x).length+' OLT'+(est.ola===0?', una de cada marca y firmware (A-5.2, A-5.3, B-21.4)':'')+(corta?', de madrugada':'')+'.</span>')+
+      est.msg;
+  }
+  $('#g9b-sig').addEventListener('click',siguiente);
+  $('#g9b-atras').addEventListener('click',atras);
+  $('#g9b-rei').addEventListener('click',reiniciar);
+  ['#g9b-fa','#g9b-fb','#g9b-u','#g9b-cambio'].forEach(s=>$(s).addEventListener('input',render));
+  $('#g9b-cambio').addEventListener('change',reiniciar);
+  reiniciar();
+})();
+</script>
+</body>
+</html>

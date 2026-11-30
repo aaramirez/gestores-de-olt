@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Consola y screen scraping · Gestores de OLT: el software que administra la red de fibra · Gestores de OLT: el software que administra la red de fibra</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se diseña y se construye el software que administra muchas OLT de varias marcas: la arquitectura, las formas de hablar con cada equipo (consola, SNMP, NETCONF/YANG y APIs), los traductores por marca, el modelo de datos, el autodescubrimiento de ONT, las plantillas de planes, las tareas idempotentes, la reconciliación, la API hacia los demás sistemas, la seguridad, la escala y las pruebas, con Python.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="consola-y-screen-scraping">
+<header class="topbar"><a class="brand" href="index.html"><b>Gestores</b> de OLT</a><span class="eyebrow">Curso visual e interactivo · Telco</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 03 DE 16</span><h1>La consola por SSH: comandos, pantallas y screen scraping</h1><p class="lede">Toda OLT tiene una consola: la misma pantalla de texto que usa el técnico. Este capítulo enseña a un programa a escribir en ella y a leer lo que responde, y muestra todo lo que puede salir mal cuando una máquina lee un texto pensado para personas.</p></header>
+<section><div class="prose"><p>El <i>driver</i> de la marca A funcionó tres meses sin una queja. Un martes a las dos de la mañana, el reporte de diferencias del gestor llegó con 25 líneas nuevas, todas del mismo puerto de la <code>OLT-NORTE-2</code>: según el gestor, las 25 ONT tenían el número de serie «online», ninguna coincidía con el inventario y el reporte proponía borrarlas. Daniela, del turno de noche del NOC, no borró nada: llamó a Valentina.</p><p>Tomás tardó una hora en encontrarlo. El fin de semana, el equipo de red había actualizado esa OLT al firmware <code>A-5.3</code>, que movió la columna del estado delante de la columna del número de serie. El <i>driver</i> leía la tabla por posición: «la tercera palabra es la serie, la cuarta es el estado». Ahora la tercera palabra era el estado. Nada estaba roto en la OLT; lo que se rompió fue la lectura.</p><p>Ese martes resume este capítulo. La consola es la puerta que <b>todas</b> las OLT tienen, y por eso todo gestor termina usándola. Pero es una puerta pensada para personas, y un programa que la usa tiene que aprender a esperar, a leer y a desconfiar.</p></div></section>
+<section><h2>La analogía del robot que escribe y lee la pantalla</h2><div class="analogia"><b>Imagínalo así</b><p>Imagina un robot sentado frente a la computadora del técnico. Tiene dedos para el teclado y una cámara apuntando a la pantalla. No entiende lo que lee: solo sabe comparar. Escribe <code>display ont info 0/5/3</code>, aprieta Enter y mira la pantalla hasta que aparece algo que reconoce, el <code>OLT-NORTE-1&gt;</code> del final. Si aparece <code>--More--</code>, aprieta la barra espaciadora. Si pasa un minuto y no reconoce nada, se rinde. Después recorta la pantalla en pedazos con una regla: «de la columna 9 a la 21 está la serie». El robot es rápido y no se cansa, pero si alguien mueve una columna, recorta mal sin darse cuenta.</p></div><div class="prose"><p>Eso es el <b><i>screen scraping</b></i> (raspado de pantalla): un programa que maneja una interfaz hecha para personas escribiendo lo que escribiría una persona y extrayendo datos del texto que le llega. En redes se dice también <b>automatizar la CLI</b>, la <b>interfaz de línea de comandos</b> (<i>Command Line Interface</i>). Funciona con cualquier OLT, desde la más vieja, porque no le pide nada al equipo que el técnico no use ya. Su debilidad es la misma: depende de un texto que nadie prometió mantener igual.</p></div></section>
+<section><h2>SSH y Telnet: dos caminos hasta la consola</h2><div class="prose"><p>Para que el robot escriba a distancia hace falta un canal. Hay dos.</p><p><b>Telnet</b> es el más viejo: un protocolo de 1983 (<a href="https://www.rfc-editor.org/rfc/rfc854" target="_blank" rel="noopener">RFC 854</a>) que abre una conexión <b>TCP</b> (<i>Transmission Control Protocol</i>, protocolo de control de transmisión) al puerto 23 y pasa los caracteres tal cual, de ida y de vuelta. Tal cual quiere decir <b>sin cifrar</b>: el usuario, la clave y cada comando viajan legibles. Cualquiera que pueda ver el tráfico de la red de gestión, por ejemplo con un analizador como Wireshark, lee la clave de la OLT.</p><p><b>SSH</b> (<i>Secure Shell</i>, intérprete seguro) hace lo mismo con todo cifrado, por TCP al puerto 22. Se definió en una familia de normas de 2006 (<a href="https://www.rfc-editor.org/rfc/rfc4251" target="_blank" rel="noopener">RFC 4251</a> a <a href="https://www.rfc-editor.org/rfc/rfc4254" target="_blank" rel="noopener">4254</a>): primero los dos extremos acuerdan un cifrado y la OLT prueba quién es con su <b>clave de equipo</b> (<i>host key</i>); después el gestor se identifica con usuario y clave, o con una <b>llave pública</b> (<i>public key</i>); recién entonces se abre el <b>canal</b> (<i>channel</i>) por donde pasan los comandos.</p></div><figure class="fig fig-comparacion" id="03-diagrama-1"><div class="lienzo"><svg viewBox="0 0 940 420" style="min-width:740px" role="img" aria-label="Lo que ve un intruso en la red de gestión. Arriba, por Telnet al puerto 23, un analizador de tráfico muestra en texto claro el usuario gestor, la clave gestor123 y el comando ont add completo. Abajo, por SSH al puerto 22, el analizador solo ve el intercambio de claves y después bloques cifrados ilegibles. A la derecha, lo que el intruso puede hacer en cada caso: con Telnet, entrar a la OLT; con SSH, nada.">
+  <style>.g31-s{font-size:12px}</style>
+  
+  <rect x="10" y="10" width="920" height="190" rx="12" class="caja"/>
+  <text x="28" y="36" class="t t-b">Telnet · TCP 23 · sin cifrar</text>
+  <rect x="28" y="52" width="610" height="132" rx="8" class="d-oper" style="fill-opacity:.35"/>
+  <text x="42" y="74" class="t t-xs t-b t-m">LO QUE CAPTURA EL ANALIZADOR</text>
+  <text x="42" y="98" class="t t-mono g31-s">→ Username: gestor</text>
+  <text x="42" y="120" class="t t-mono g31-s">→ Password: gestor123</text>
+  <text x="42" y="142" class="t t-mono g31-s">← OLT-NORTE-1&gt;</text>
+  <text x="42" y="164" class="t t-mono g31-s">→ ont add 0/5/3 9 sn EJMP0003A0F1 profile hogar-500</text>
+  <circle cx="672" cy="100" r="9" style="fill:var(--warm)"/>
+  <text x="690" y="96" class="t t-b">El intruso tiene la clave</text>
+  <text x="690" y="116" class="t g31-s t-m">puede entrar a la OLT y cambiar</text>
+  <text x="690" y="132" class="t g31-s t-m">cualquier ONT, o repetir comandos</text>
+
+  
+  <rect x="10" y="216" width="920" height="190" rx="12" class="c-apl" style="fill-opacity:.4"/>
+  <text x="28" y="242" class="t t-b">SSH · TCP 22 · cifrado</text>
+  <rect x="28" y="258" width="610" height="132" rx="8" class="caja"/>
+  <text x="42" y="280" class="t t-xs t-b t-m">LO QUE CAPTURA EL ANALIZADOR</text>
+  <text x="42" y="304" class="t t-mono g31-s">→ SSH-2.0-… · intercambio de claves (curve25519)</text>
+  <text x="42" y="326" class="t t-mono g31-s">← clave de equipo de la OLT · algoritmos acordados</text>
+  <text x="42" y="348" class="t t-mono g31-s">→ 9f3a c1e0 77b2 04dd 5e19 a8c3 … (cifrado)</text>
+  <text x="42" y="370" class="t t-mono g31-s">← 4b70 e2a9 0c15 d3f8 61aa 92e4 … (cifrado)</text>
+  <circle cx="672" cy="306" r="9" style="fill:var(--good)"/>
+  <text x="690" y="302" class="t t-b">El intruso ve tamaños y horas</text>
+  <text x="690" y="322" class="t g31-s t-m">ni la clave ni los comandos:</text>
+  <text x="690" y="338" class="t g31-s t-m">no puede entrar ni cambiar nada</text>
+</svg></div><figcaption><b>Lo que ve un intruso en la red de gestión.</b> Dos filas con la misma sesión: el gestor entra a la <code>OLT-NORTE-1</code> y autoriza una ONT. Arriba, por Telnet (puerto 23): un analizador de tráfico muestra en texto claro el usuario <code>gestor</code>, la clave <code>gestor123</code> y el comando <code>ont add</code> completo. Abajo, por SSH (puerto 22): el mismo analizador ve el intercambio de claves al principio y después solo bloques cifrados del mismo tamaño aproximado, sin un carácter legible. A la derecha, lo que el intruso puede hacer con cada una.</figcaption></figure><div class="prose"><p>Si SSH es mejor en todo, ¿por qué Telnet sigue apareciendo? Por tres razones que vas a encontrar en cualquier red de acceso:</p><ul><li><b>OLT viejas</b> que solo traen Telnet, o con un SSH de algoritmos tan antiguos que los clientes modernos se niegan a usarlos.</li><li><b>Valores de fábrica</b>: muchos equipos salen con Telnet activo, y nadie lo apagó.</li><li><b>Costumbre y scripts viejos</b> que «siempre funcionaron así».</li></ul><p>La regla para el gestor es simple: <b>SSH siempre; Telnet solo si no queda otra, por una red de gestión aislada y con fecha para apagarlo</b>. Fibra Ejemplo apagó Telnet en sus 48 OLT antes de conectar el gestor. Irene lo pidió como condición, y la OLT simulada del curso, como corresponde, solo escucha por SSH.</p></div></section>
+<section><h2>Esperar el <i>prompt</i>: modos, paginación y confirmaciones</h2><div class="prose"><p>Escribir es fácil. Lo difícil es <b>saber cuándo terminó de responder la OLT</b>. Un comando puede contestar en una línea o en mil, en medio segundo o en treinta. El programa no puede «ver» que la OLT terminó: tiene que reconocer una señal. Esa señal es el <b><i>prompt</b></i> (indicador), el texto que la OLT escribe cuando está lista para el próximo comando.</p><p>En la marca A del curso, el <i>prompt</i> cambia según el <b>modo</b>:</p><div class="tbl"><table><thead><tr><th>Modo</th><th><i>Prompt</i></th><th>Cómo se entra</th><th>Para qué</th></tr></thead><tbody><tr><td>Usuario</td><td><code>OLT-NORTE-1&gt;</code></td><td>al iniciar sesión</td><td>mirar (<code>display …</code>)</td></tr><tr><td>Privilegiado</td><td><code>OLT-NORTE-1#</code></td><td><code>enable</code></td><td>mirar todo</td></tr><tr><td>Configuración</td><td><code>OLT-NORTE-1(config)#</code></td><td><code>config</code></td><td>cambiar (<code>ont add</code>, <code>ont delete</code>)</td></tr></tbody></table></div><p>El programa tiene que saber en qué modo está y esperar el <i>prompt</i> que corresponde. Un <code>ont add</code> en modo usuario no hace nada útil: la OLT contesta que no conoce el comando.</p><p>Además del <i>prompt</i>, hay otras dos cosas que la OLT escribe esperando algo de vuelta:</p><ul><li><b>La paginación</b> (<i>paging</i>). Cuando una respuesta no entra en una pantalla, la OLT escribe una línea como <code>--More--</code> y se detiene hasta que alguien aprieta la barra espaciadora. Una persona ni lo piensa. Un programa que espera el <i>prompt</i> se queda esperando para siempre, porque el <i>prompt</i> no llega hasta que se aprieta la tecla. Muchas OLT permiten apagar la paginación en la sesión con un comando (en algunas marcas se llama <code>screen-length 0</code> o <code>terminal length 0</code>); si no, el programa tiene que reconocer <code>--More--</code> y responder.</li><li><b>Las confirmaciones</b>. Algunos comandos peligrosos preguntan antes de actuar: <code>Are you sure? (y/n)</code>. El programa tiene que reconocer la pregunta y contestar, o se queda colgado igual que con la paginación.</li></ul><p>Todo esto se resume en una regla: <b>cada vez que el programa escribe, sabe qué patrones puede recibir (el <i>prompt</i>, <code>--More--</code>, una pregunta, un error) y cuánto está dispuesto a esperar</b>. Ese tiempo es el <b>tiempo de espera</b> (<i>timeout</i>): si se agota, el programa no adivina, corta y lo reporta.</p></div><figure class="fig fig-flujo" id="03-diagrama-2"><div class="lienzo"><svg viewBox="0 0 900 600" style="min-width:720px" role="img" aria-label="Flujo de una sesión de consola vista por el robot: conexión TCP al puerto 22 y saludo SSH; usuario y clave; la OLT responde con el prompt OLT-NORTE-1 mayor que; el robot manda enable y la OLT responde con el prompt numeral; el robot manda display ont info 0/5/3; la OLT manda la primera página y --More--; el robot manda un espacio; llega el resto y el prompt; el robot manda quit y la sesión se cierra. A la izquierda de cada respuesta, el patrón que el robot esperaba.">
+  <style>.g32-s{font-size:12px}</style>
+  <defs><symbol id="g32i-olt" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="1.5"/><path d="M6 10h3M6 14h3M12 10h.01M15 10h.01M18 10h.01M12 14h.01M15 14h.01M18 14h.01"/></g></symbol><symbol id="g32i-terminal" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="1.5"/><path d="M6 9l3 3-3 3M11 15h6"/></g></symbol>
+    <marker id="g32-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="g32-fl-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-tra)"/></marker>
+  </defs>
+  <rect x="170" y="14" width="200" height="52" rx="10" class="c-apl"/><use href="#g32i-terminal" x="180" y="25" width="30" height="30" class="ico"/><text x="220" y="38" class="t t-b">Driver (robot)</text><text x="220" y="56" class="t g32-s">escribe y espera</text>
+  <rect x="520" y="14" width="200" height="52" rx="10" class="caja"/><use href="#g32i-olt" x="530" y="25" width="30" height="30" class="ico"/><text x="570" y="38" class="t t-b">OLT-NORTE-1</text><text x="570" y="56" class="t g32-s t-m">consola marca A</text>
+  <line x1="270" y1="66" x2="270" y2="580" class="vida"/>
+  <line x1="620" y1="66" x2="620" y2="580" class="vida"/>
+  <text x="14" y="90" class="t t-xs t-b t-m">ESPERA</text>
+
+  <path d="M270 104 H618 M620 122 H272" class="ln s-tra ln-d" style="stroke-width:2" marker-end="url(#g32-fl-tra)"/>
+  <text x="445" y="98" text-anchor="middle" class="t g32-s k-tra">① TCP 22 y saludo SSH (claves, cifrado)</text>
+  <line x1="270" y1="160" x2="618" y2="160" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g32-fl-apl)"/>
+  <text x="280" y="152" class="t g32-s">② usuario gestor y clave</text>
+  <line x1="620" y1="192" x2="272" y2="192" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g32-fl-apl)"/>
+  <text x="445" y="210" text-anchor="middle" class="t g32-s t-mono">③ OLT-NORTE-1&gt;</text>
+  <text x="14" y="196" class="t g32-s t-mono">[&gt;#]$</text>
+
+  <line x1="270" y1="246" x2="618" y2="246" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g32-fl-apl)"/>
+  <text x="280" y="238" class="t g32-s t-mono">④ enable</text>
+  <line x1="620" y1="276" x2="272" y2="276" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g32-fl-apl)"/>
+  <text x="445" y="294" text-anchor="middle" class="t g32-s t-mono">⑤ OLT-NORTE-1#</text>
+  <text x="14" y="280" class="t g32-s t-mono">#$</text>
+
+  <line x1="270" y1="330" x2="618" y2="330" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g32-fl-apl)"/>
+  <text x="280" y="322" class="t g32-s t-mono">⑥ display ont info 0/5/3</text>
+  <line x1="620" y1="362" x2="272" y2="362" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g32-fl-apl)"/>
+  <text x="445" y="380" text-anchor="middle" class="t g32-s">⑦ 20 líneas y <tspan class="t-mono">--More--</tspan></text>
+  <text x="14" y="366" class="t g32-s t-mono">--More--|#$</text>
+  <line x1="270" y1="414" x2="618" y2="414" class="ln s-apl ln-d" style="stroke-width:2" marker-end="url(#g32-fl-apl)"/>
+  <text x="280" y="406" class="t g32-s">⑧ un espacio</text>
+  <line x1="620" y1="446" x2="272" y2="446" class="ln s-apl" style="stroke-width:2.2" marker-end="url(#g32-fl-apl)"/>
+  <text x="445" y="464" text-anchor="middle" class="t g32-s">⑨ el resto, <tspan class="t-mono">Total: 26</tspan> y el prompt</text>
+  <text x="14" y="450" class="t g32-s t-mono">--More--|#$</text>
+
+  <line x1="270" y1="512" x2="618" y2="512" class="ln s-tra ln-d" style="stroke-width:2" marker-end="url(#g32-fl-tra)"/>
+  <text x="280" y="504" class="t g32-s t-mono k-tra">⑩ quit · fin de la sesión</text>
+
+  <g class="t t-xs t-b">
+    <path d="M760 96v120" class="ln s-tra" style="stroke-width:3"/><text x="772" y="150" class="k-tra">ENTRAR</text><text x="772" y="164" class="t-m">red y clave</text>
+    <path d="M760 232v62" class="ln s-apl" style="stroke-width:3"/><text x="772" y="262" class="k-apl">CAMBIAR</text><text x="772" y="276" class="t-m">DE MODO</text>
+    <path d="M760 316v150" class="ln s-apl" style="stroke-width:3"/><text x="772" y="384" class="k-apl">LEER</text><text x="772" y="398" class="t-m">página por página</text>
+    <path d="M760 494v30" class="ln s-tra" style="stroke-width:3"/><text x="772" y="514" class="k-tra">SALIR</text>
+  </g>
+  <text x="450" y="560" text-anchor="middle" class="t g32-s t-m">Cada espera tiene su tiempo máximo: si no llega el patrón, el robot corta y lo reporta.</text>
+</svg></div><figcaption><b>Una sesión de consola, vista por el robot.</b> Dos participantes: el <i>driver</i> del gestor y la <code>OLT-NORTE-1</code>; el tiempo corre hacia abajo. ① Conexión TCP al puerto 22 y saludo SSH. ② Usuario y clave; ③ la OLT responde <code>OLT-NORTE-1&gt;</code>. ④ <code>enable</code>; ⑤ <code>OLT-NORTE-1#</code>. ⑥ <code>display ont info 0/5/3</code>; ⑦ la OLT manda la primera página y <code>--More--</code>; ⑧ el robot manda un espacio; ⑨ llega el resto y el <i>prompt</i>. ⑩ <code>quit</code> y la sesión se cierra. A la izquierda de cada respuesta, el patrón que el robot estaba esperando. A la derecha, las fases: entrar, cambiar de modo, leer y salir.</figcaption></figure><div class="lab" id="03-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>OLT simulada: la consola de la marca A</h3></div><p class="hint">Escribe comandos en la consola de la <code>OLT-NORTE-1</code> simulada: <code>display ont info 0/5/3</code>, <code>display ont autofind</code>, <code>enable</code>, <code>config</code>, <code>ont add …</code>. Usa Enter o la barra espaciadora cuando aparezca <code>--More--</code>. Después aprieta «Que lo haga el robot» y mira qué patrón espera en cada paso; quítale el conocimiento de <code>--More--</code> y mira dónde se queda colgado.</p><style>
+[id="03-lab-1"] .q3a-term{margin:0;height:300px;overflow:auto;padding:10px 12px;border-radius:8px;background:var(--paper);border:1px solid var(--line);font:500 .76rem/1.45 var(--f-mono);white-space:pre;color:var(--ink)}
+[id="03-lab-1"] .q3a-term .q3a-cmd{color:var(--accent);font-weight:700}
+[id="03-lab-1"] .q3a-term .q3a-mas{background:var(--warm-soft);color:var(--warm);font-weight:700}
+[id="03-lab-1"] .q3a-term .q3a-rob{color:var(--c-apl);font-weight:700}
+[id="03-lab-1"] .q3a-term .q3a-err{color:var(--warm)}
+[id="03-lab-1"] .q3a-lin{display:flex;gap:6px;margin-top:6px}
+[id="03-lab-1"] .q3a-lin input{flex:1;min-width:0;font:500 .9rem var(--f-mono);padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+[id="03-lab-1"] .q3a-atajos{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+[id="03-lab-1"] .q3a-atajos button{font:500 .74rem var(--f-mono);padding:3px 6px}
+</style>
+<pre class="q3a-term" id="q3a-term" tabindex="0" aria-label="Consola de la OLT simulada" aria-live="polite"></pre>
+<div class="q3a-lin"><input type="text" id="q3a-in" spellcheck="false" autocomplete="off" aria-label="Comando"><button type="button" id="q3a-env" class="primary">Enviar</button></div>
+<div class="q3a-atajos" aria-label="Comandos de ejemplo">
+  <button type="button">display ont info 0/5/3</button><button type="button">display ont autofind</button><button type="button">enable</button><button type="button">config</button><button type="button">ont add 0/5/3 9 sn EJMP0003A0F1 profile hogar-500</button><button type="button">ont delete 0/5/3 9</button><button type="button">display ont optical-info 0/5/3 5</button><button type="button">screen-length 0</button><button type="button">quit</button>
+</div>
+<div class="opciones" style="margin-top:10px">
+  <label>El robot conoce…
+    <select id="q3a-sabe"><option value="si">el prompt y --More--</option><option value="no">solo el prompt</option></select></label>
+  <label>Tiempo de espera del robot
+    <select id="q3a-to"><option value="5">5 s</option><option value="20" selected>20 s</option></select></label>
+</div>
+<div class="btns" style="margin-top:6px"><button type="button" id="q3a-robot">Que lo haga el robot</button><button type="button" id="q3a-limpiar">Nueva sesión</button></div>
+<div class="readout texto" id="q3a-out" aria-live="polite"></div></div></section>
+<section><h2>Bibliotecas de Python para la consola: Netmiko y Scrapli</h2><div class="prose"><p>Escribir el robot desde cero, con SSH, esperas y patrones, es mucho trabajo y muy repetido. Por eso existen <b>bibliotecas</b> (<i>libraries</i>) que ya lo resuelven. Dos ejemplos libres y conocidos:</p><ul><li><b>Netmiko</b>, de Kirk Byers, construida sobre <b>Paramiko</b> (la implementación de SSH en Python más usada). Trae soporte para decenas de plataformas de red, con sus <i>prompts</i>, sus modos y su forma de apagar la paginación. Para un equipo que no conoce, como las marcas inventadas del curso, ofrece un tipo genérico (<code>device_type="generic"</code>) y funciones para escribir y esperar patrones a mano.</li><li><b>Scrapli</b>, de Carl Montanari, más nueva y pensada para la velocidad. Puede usar el cliente SSH del sistema o bibliotecas de Python, y tiene una versión con <code>asyncio</code> para manejar muchas sesiones a la vez, algo que aparece en el capítulo 14. Su <code>GenericDriver</code> acepta el patrón del <i>prompt</i> como parámetro.</li></ul><p>Con Netmiko, leer la lista de ONT de un puerto de la marca A, atendiendo la paginación, se ve así:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">from netmiko import ConnectHandler</span>
+<span class="ln"></span>
+<span class="ln">OLT = {"device_type": "generic", "host": "127.0.0.1", "port": 2201,</span>
+<span class="ln">       "username": "gestor", "password": "gestor123"}</span>
+<span class="ln">PROMPT = r"OLT-NORTE-1[&gt;#]"</span>
+<span class="ln"></span>
+<span class="ln">with ConnectHandler(**OLT) as con:</span>
+<span class="ln">    con.find_prompt()                  # lee el saludo y el primer prompt</span>
+<span class="ln">    con.write_channel("display ont info 0/5/3\n")</span>
+<span class="ln">    salida = ""</span>
+<span class="ln">    while True:</span>
+<span class="ln">        trozo = con.read_until_pattern(pattern=r"--More--|" + PROMPT, read_timeout=20)</span>
+<span class="ln">        salida += trozo</span>
+<span class="ln">        if "--More--" not in trozo:</span>
+<span class="ln">            break</span>
+<span class="ln">        con.write_channel(" ")</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Fíjate en cuatro decisiones del código, que son las del robot: antes de escribir, <code>find_prompt()</code> consume el saludo de la OLT y su primer <i>prompt</i> (si no, la primera espera encuentra ese <i>prompt</i> viejo y se lleva una respuesta vacía); el patrón acepta las dos señales posibles (<code>--More--</code> o el <i>prompt</i>); cada espera tiene su tiempo máximo (<code>read_timeout=20</code>); y el bucle termina solo cuando llega el <i>prompt</i>. Para una marca que Netmiko sí conoce, <code>send_command</code> hace todo eso solo; para una inventada, se arma a mano una vez y se guarda en el <i>driver</i>.</p><p>La diferencia entre las bibliotecas no cambia el problema de fondo: al final tienes un texto en una variable. El paso siguiente es convertirlo en datos.</p></div></section>
+<section><h2>Convertir texto en datos: expresiones regulares y TextFSM</h2><div class="prose"><p>Esto es lo que devuelve la <code>OLT-NORTE-1</code>, con firmware <code>A-5.2</code>, al pedirle las ONT del puerto de Las Acacias (recortado):</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">  ----------------------------------------------------------------------------</span>
+<span class="ln">  F/S/P   ONT-ID  SN              Run-state  Profile         Description</span>
+<span class="ln">  ----------------------------------------------------------------------------</span>
+<span class="ln">  0/5/3   1       EJMP0001A2B3    online     hogar-200       Los Sauces 14</span>
+<span class="ln">  0/5/3   5       EJMP0002D214    online     hogar-500-voz   Casa 214</span>
+<span class="ln">  0/5/3   6       EJMP0002E531    online     hogar-500       Casa 231</span>
+<span class="ln">  0/5/3   21      EJMP0001147A    offline    hogar-500       Casa 250</span>
+<span class="ln">  ----------------------------------------------------------------------------</span>
+<span class="ln">  Total: 26, online: 25</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Para el gestor, eso tiene que volverse una lista de registros con campos: <code>{"ont": 5, "serie": "EJMP0002D214", "estado": "online", "perfil": "hogar-500-voz", "descripcion": "Casa 214"}</code>. Hay tres formas de hacerlo, de la más frágil a la más robusta.</p><p><b>Por posición.</b> Partir cada línea por espacios y decir «la palabra 3 es la serie». Es lo que hacía el primer <i>driver</i>. Se rompe con cualquier columna nueva o movida, y no distingue una línea de datos de una línea de otra cosa.</p><p><b>Con una expresión regular</b> (<i>regular expression</i>, o <i>regex</i>): un patrón que describe la forma de una línea válida. Por ejemplo, <code>^\s+(\d+/\d+/\d+)\s+(\d+)\s+(EJMP[0-9A-F]{8})\s+(online|offline)</code> solo acepta líneas que empiezan con una posición, un número, una serie con el formato de Fibra Ejemplo y un estado válido. Las líneas que no cumplen se ignoran, en lugar de convertirse en datos basura.</p><p><b>Con una plantilla TextFSM.</b> <b>TextFSM</b> es una biblioteca de Google que organiza esas expresiones regulares en un archivo de plantilla: primero declara los campos (<code>Value</code>) con su patrón, y después las reglas de un <b>autómata de estados finitos</b> (<i>finite state machine</i>, FSM): qué línea reconocer y qué hacer con ella. La plantilla para la tabla de arriba:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">Value PUERTO (\d+/\d+/\d+)</span>
+<span class="ln">Value NUMERO (\d+)</span>
+<span class="ln">Value SERIE (EJMP[0-9A-F]{8})</span>
+<span class="ln">Value ESTADO (online|offline)</span>
+<span class="ln">Value PERFIL (\S+)</span>
+<span class="ln">Value DESCRIPCION (.*?)</span>
+<span class="ln"></span>
+<span class="ln"># Marca A, firmware A-5.2: F/S/P  ONT-ID  SN  Run-state  Profile  Description</span>
+<span class="ln">Start</span>
+<span class="ln">  ^\s+${PUERTO}\s+${NUMERO}\s+${SERIE}\s+${ESTADO}\s+${PERFIL}\s*${DESCRIPCION}\s*$$ -&gt; Record</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>La ventaja no es solo la prolijidad. La plantilla es un archivo aparte, versionado, con un nombre que dice para qué marca, comando y firmware sirve, y se puede probar contra salidas guardadas sin conectarse a ninguna OLT. Hay colecciones públicas de plantillas para equipos de muchas marcas, como <b>ntc-templates</b>, de Network to Code; para las OLT casi nunca hay, y cada operador escribe las suyas. En el esqueleto del curso viven en <code>plantillas/textfsm/</code>, una por marca, comando y firmware: la de arriba es <code>marca_a_A-5.2_display_ont_info.textfsm</code>, y a su lado está <code>marca_a_A-5.3_display_ont_info.textfsm</code>.</p></div><figure class="fig fig-esquema" id="03-diagrama-3"><div class="lienzo"><svg viewBox="0 0 980 420" style="min-width:780px" role="img" aria-label="Del texto a los datos. A la izquierda, la salida cruda de display ont info 0/5/3 con el eco del comando, encabezado, separaciones, filas de ONT, una marca --More-- y el total. En el medio, la plantilla TextFSM con sus campos y la regla que reconoce una fila. A la derecha, la lista de diccionarios que recibe el gestor. Las filas de ONT se vuelven registros; las demás líneas se descartan.">
+  <style>.g33-s{font-size:12px}</style>
+  <defs>
+    <marker id="g33-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--good)"/></marker>
+  </defs>
+  <text x="20" y="28" class="t t-xs t-b t-m">1 · TEXTO DE LA CONSOLA</text>
+  <rect x="14" y="38" width="360" height="300" rx="8" class="caja"/>
+  <g class="t t-mono g33-s">
+    <text x="26" y="62" class="t-m">display ont info 0/5/3</text>
+    <text x="26" y="84" class="t-m">-----------------------------</text>
+    <text x="26" y="106" class="t-m">F/S/P  ONT-ID  SN  Run-state …</text>
+    <text x="26" y="128" class="t-m">-----------------------------</text>
+    <text x="26" y="150">0/5/3  1  EJMP0001A2B3  online …</text>
+    <text x="26" y="172">0/5/3  2  EJMP00013170  online …</text>
+    <text x="26" y="194" class="t-m">--More--</text>
+    <text x="26" y="216">0/5/3  5  EJMP0002D214  online …</text>
+    <text x="26" y="238">0/5/3  21 EJMP0001147A  offline …</text>
+    <text x="26" y="260" class="t-m">-----------------------------</text>
+    <text x="26" y="282" class="t-m">Total: 26, online: 25</text>
+    <text x="26" y="304" class="t-m">OLT-NORTE-1#</text>
+  </g>
+  <g style="fill:var(--warm)" class="t g33-s">
+    <text x="300" y="62">✗</text><text x="300" y="84">✗</text><text x="300" y="106">✗</text><text x="300" y="128">✗</text><text x="300" y="194">✗</text><text x="300" y="260">✗</text><text x="300" y="282">✗</text><text x="300" y="304">✗</text>
+  </g>
+  <g style="fill:var(--good)" class="t g33-s"><text x="300" y="150">✓</text><text x="300" y="172">✓</text><text x="300" y="216">✓</text><text x="300" y="238">✓</text></g>
+  <text x="26" y="360" class="t g33-s t-m">✗ no cumple el patrón: se descarta</text>
+
+  <text x="400" y="28" class="t t-xs t-b k-apl">2 · PLANTILLA TEXTFSM</text>
+  <rect x="394" y="38" width="250" height="300" rx="8" class="c-apl" style="fill-opacity:.5"/>
+  <g class="t t-mono g33-s">
+    <text x="406" y="64">Value PUERTO (\d+/\d+/\d+)</text>
+    <text x="406" y="86">Value NUMERO (\d+)</text>
+    <text x="406" y="108">Value SERIE (EJMP[0-9A-F]{8})</text>
+    <text x="406" y="130">Value ESTADO (online|offline)</text>
+    <text x="406" y="152">Value PERFIL (\S+)</text>
+    <text x="406" y="174">Value DESCRIPCION (.*?)</text>
+    <text x="406" y="208">Start</text>
+    <text x="406" y="230">  ^\s+${PUERTO}\s+${NUMERO}</text>
+    <text x="406" y="252">   \s+${SERIE}\s+${ESTADO}</text>
+    <text x="406" y="274">   \s+${PERFIL} …</text>
+    <text x="406" y="296">   -&gt; Record</text>
+  </g>
+  <path d="M322 194 H392" class="ln" style="stroke-width:2;stroke:var(--good)" marker-end="url(#g33-ok)"/>
+  <path d="M646 194 H700" class="ln" style="stroke-width:2;stroke:var(--good)" marker-end="url(#g33-ok)"/>
+
+  <text x="710" y="28" class="t t-xs t-b">3 · DATOS PARA EL GESTOR</text>
+  <rect x="704" y="38" width="262" height="300" rx="8" class="caja"/>
+  <g class="t t-mono g33-s">
+    <text x="716" y="64">[</text>
+    <text x="716" y="88"> {"NUMERO": "1",</text><text x="716" y="106">  "SERIE": "EJMP0001A2B3",</text><text x="716" y="124">  "ESTADO": "online", …},</text>
+    <text x="716" y="150"> {"NUMERO": "5",</text><text x="716" y="168">  "SERIE": "EJMP0002D214",</text><text x="716" y="186">  "ESTADO": "online", …},</text>
+    <text x="716" y="212"> {"NUMERO": "21",</text><text x="716" y="230">  "SERIE": "EJMP0001147A",</text><text x="716" y="248">  "ESTADO": "offline", …},</text>
+    <text x="716" y="274"> …</text>
+    <text x="716" y="296">]   26 registros</text>
+  </g>
+  <text x="716" y="360" class="t g33-s t-m">se cuentan y se comparan con el Total</text>
+  <text x="490" y="400" text-anchor="middle" class="t g33-s t-m">Una plantilla por marca, comando y firmware, guardada en plantillas/textfsm/ y probada con salidas guardadas.</text>
+</svg></div><figcaption><b>Del texto a los datos.</b> Tres columnas. A la izquierda, la salida cruda de <code>display ont info 0/5/3</code>, con el eco del comando, un encabezado, líneas de separación, filas de ONT, una marca <code>--More--</code> de la paginación y el total. En el medio, la plantilla TextFSM: los campos con su patrón y la regla que reconoce una fila. A la derecha, la lista de diccionarios que recibe el gestor. Las flechas muestran qué pasa con cada línea: las filas de ONT se vuelven registros; el eco, el encabezado, las separaciones, la marca de paginación y el total se descartan porque no cumplen el patrón.</figcaption></figure><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Lista las ONT de un puerto con Netmiko y TextFSM</h3></div><p>Vas a conectarte por SSH a la OLT simulada de la marca A del curso, leer las ONT del puerto <code>0/5/3</code> atendiendo la paginación y convertirlas en una lista de diccionarios con la plantilla TextFSM del proyecto. Todo corre en <code>127.0.0.1</code>. Necesitas el proyecto <code>gestor-olt-ejemplo</code> del capítulo 2, con su entorno activado, y la OLT simulada corriendo en otra terminal:</p><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python -m olt_simulada --marca A --nombre OLT-NORTE-1 --firmware A-5.2 --ssh 2201 --snmp 1161 --netconf 8301 --rest 8081</code><button type="button" class="copiar">Copiar</button></div></div></div><p>Guarda este programa como <code>listar_ont.py</code> en la carpeta del proyecto:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">import textfsm</span>
+<span class="ln">from netmiko import ConnectHandler</span>
+<span class="ln"></span>
+<span class="ln">OLT = {"device_type": "generic", "host": "127.0.0.1", "port": 2201,</span>
+<span class="ln">       "username": "gestor", "password": "gestor123"}</span>
+<span class="ln">PROMPT = r"OLT-NORTE-1[&gt;#]"</span>
+<span class="ln"></span>
+<span class="ln">with ConnectHandler(**OLT) as con:</span>
+<span class="ln">    print("Prompt:", con.find_prompt())</span>
+<span class="ln">    con.write_channel("display ont info 0/5/3\n")</span>
+<span class="ln">    salida, paginas = "", 1</span>
+<span class="ln">    while True:</span>
+<span class="ln">        trozo = con.read_until_pattern(pattern=r"--More--|" + PROMPT, read_timeout=20)</span>
+<span class="ln">        salida += trozo</span>
+<span class="ln">        if "--More--" not in trozo:</span>
+<span class="ln">            break</span>
+<span class="ln">        paginas += 1</span>
+<span class="ln">        con.write_channel(" ")</span>
+<span class="ln"></span>
+<span class="ln">with open("plantillas/textfsm/marca_a_A-5.2_display_ont_info.textfsm") as f:</span>
+<span class="ln">    filas = textfsm.TextFSM(f).ParseTextToDicts(salida)</span>
+<span class="ln"></span>
+<span class="ln">print(f"{len(filas)} ONT en {paginas} páginas")</span>
+<span class="ln">for fila in filas[:5]:</span>
+<span class="ln">    print(fila)</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 25 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Córrelo dos veces: la segunda, después de «actualizar» la OLT simulada al firmware <code>A-5.3</code>, el que mueve una columna. Al terminar, vuelve al <code>A-5.2</code>.</p><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python listar_ont.py</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m olt_simulada.control --olt 8081 firmware A-5.3</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python listar_ont.py</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m olt_simulada.control --olt 8081 firmware A-5.2</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>Cuenta cuántas páginas tuvo la salida (la OLT corta cada 20 líneas, así que son 2) y compara el número de ONT con el <code>Total</code> que escribe la OLT al final (en el puerto <code>0/5/3</code> son 26).</span></li><li><span>Abre la plantilla y busca qué línea reconoce una fila de ONT.</span></li><li><span>Con el firmware <code>A-5.3</code>, mira cuántas filas reconoce la plantilla de la <code>A-5.2</code>.</span></li><li><span>Cambia <code>read_timeout=20</code> por <code>read_timeout=1</code> y borra la línea <code>con.write_channel(" ")</code>. Córrelo y mira qué error da (<code>netmiko.exceptions.ReadTimeout</code>).</span></li><li><span>Compara con las soluciones del proyecto: la de Netmiko apaga la paginación con <code>screen-length 0</code> y elige la plantilla según <code>display version</code>; la de Scrapli hace lo mismo con su <code>GenericDriver</code>.</span></li></ol><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python soluciones/cap03/netmiko_listar.py --puerto 0/5/3</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python soluciones/cap03/scrapli_listar.py --puerto 0/5/3</code><button type="button" class="copiar">Copiar</button></div></div></div><p><b>Qué observar:</b> la paginación hace que la salida llegue en varios trozos y que el programa tenga que responder a cada <code>--More--</code>; si no lo hace, se queda esperando un <i>prompt</i> que nunca llega hasta que se agota el tiempo de espera (paso 4). Las líneas que no son filas de ONT (el eco del comando, el encabezado, las separaciones, el total) no aparecen en el resultado: la plantilla solo acepta lo que cumple su patrón. Con el firmware <code>A-5.3</code>, la plantilla vieja no reconoce ninguna fila y devuelve 0 ONT: es mucho mejor que devolver 26 ONT con la serie «online», pero solo sirve si el programa compara con el <code>Total</code> y avisa. La solución de Netmiko muestra además qué pasa con una línea inesperada en medio de la tabla: TextFSM la ignora y una expresión regular ingenua la convierte en una ONT falsa. Con Netmiko, el patrón del <i>prompt</i> debe ir sin grupos (<code>(?:...)</code>), porque Netmiko parte el texto con él.</p></div></section>
+<section><h2>Las trampas: firmware, mensajes a destiempo y sesiones máximas</h2><div class="prose"><p>El martes de las series «online» no fue mala suerte. Hay tres trampas que todo <i>driver</i> de consola encuentra tarde o temprano.</p><p><b>Un firmware nuevo que mueve una columna.</b> Los fabricantes cambian la salida de sus comandos entre versiones: agregan columnas, cambian el orden, renombran un estado (<code>online</code> por <code>up</code>), cambian el separador decimal. No lo anuncian, porque la salida está pensada para personas, y una persona se da cuenta sola. En Fibra Ejemplo, el firmware <code>A-5.3</code> movió la columna del estado (<code>Run-state</code>) delante de la del número de serie. Hay dos defensas, y conviene usar las dos:</p><ol class="steps"><li><span><b>Una plantilla por versión</b>: el <i>driver</i> lee la versión de firmware al conectarse (un <code>display version</code>) y elige la plantilla que corresponde. Si la versión no tiene plantilla, no adivina: se niega a leer y avisa.</span></li><li><span><b>Validar cada campo y contar</b>: el estado solo puede ser <code>online</code> u <code>offline</code>, la serie tiene que tener el formato de las series y la potencia, cuando se lee, tiene que ser un número razonable. Y el número de filas leídas tiene que coincidir con el <code>Total</code> que escribe la propia OLT. Un campo que no valida es una alarma para el equipo del gestor, no un dato vacío.</span></li></ol><p><b>Mensajes que llegan a destiempo.</b> Muchas OLT reales escriben avisos en la consola cuando algo pasa (una ONT que se conecta, una alarma, un usuario que entró), y los escriben en medio de lo que sea que estén mostrando. La OLT simulada del curso no lo hace, pero el laboratorio de abajo sí. Un aviso puede caer entre dos filas de la tabla o, peor, partir una fila en dos. Por eso conviene apagar los avisos en la sesión del gestor si la marca lo permite, y escribir plantillas que solo acepten líneas completas y válidas.</p><p><b>Sesiones máximas por OLT.</b> Cada OLT acepta un número limitado de sesiones de consola a la vez, muchas veces pocas, y las comparten el gestor, los técnicos y cualquier otro sistema. Si el gestor abre una sesión por pedido, las agota y deja afuera al técnico que está atendiendo una falla. Es el problema del capítulo 2, visto desde la consola: el gestor debe abrir pocas sesiones por OLT (una, casi siempre), reutilizarlas y cerrarlas bien. Una sesión que se corta sin <code>quit</code> puede quedar «ocupada» en la OLT unos minutos.</p></div><div class="lab" id="03-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Parser frágil</h3></div><p class="hint">Elige el firmware de la OLT simulada (<code>A-5.2</code> o <code>A-5.3</code>) y la forma de leer la salida: por posición, con una expresión regular fija, con una plantilla por versión o leyendo el encabezado. Mira la tabla que entiende el gestor y cuántas filas salen mal. Agrega un aviso a destiempo en medio de la salida y mira qué método lo resiste.</p><style>
+[id="03-lab-2"] .q3b-raw{margin:8px 0 0;max-height:210px;overflow:auto;padding:8px 10px;border-radius:8px;background:var(--paper);border:1px solid var(--line);font:500 .74rem/1.45 var(--f-mono);white-space:pre;color:var(--ink)}
+[id="03-lab-2"] .q3b-raw .q3b-av{background:var(--warm-soft);color:var(--warm)}
+[id="03-lab-2"] .q3b-tw{overflow-x:auto;margin-top:8px}
+[id="03-lab-2"] table{border-collapse:collapse;font:500 .78rem var(--f-mono);width:100%}
+[id="03-lab-2"] th,[id="03-lab-2"] td{padding:3px 6px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+[id="03-lab-2"] th{font-family:var(--f-display);color:var(--muted)}
+[id="03-lab-2"] td.mal{background:var(--warm-soft);color:var(--warm);font-weight:700}
+</style>
+<div class="opciones">
+  <label>Firmware de la OLT
+    <select id="q3b-fw"><option value="5.2">A-5.2</option><option value="5.3">A-5.3 (mueve una columna)</option></select></label>
+  <label>Cómo lee el gestor
+    <select id="q3b-met">
+      <option value="pos">Por posición: partir por espacios</option>
+      <option value="re">Expresión regular fija (la de A-5.2)</option>
+      <option value="ver">Plantilla elegida por la versión</option>
+      <option value="enc">Leyendo el encabezado</option>
+    </select></label>
+  <label>Aviso a destiempo
+    <select id="q3b-av"><option value="no">Sin avisos</option><option value="si">Un aviso cae en medio de la tabla</option></select></label>
+</div>
+<pre class="q3b-raw" id="q3b-raw" tabindex="0" aria-label="Salida cruda de la OLT"></pre>
+<div class="q3b-tw"><table id="q3b-tab" aria-label="Lo que entiende el gestor"></table></div>
+<div class="readout texto" id="q3b-out" aria-live="polite"></div></div></section>
+<section><h2>Saber si un comando funcionó</h2><div class="prose"><p>Leer es la mitad del trabajo. La otra mitad es <b>escribir y saber si funcionó</b>, y la consola no lo hace fácil. No hay un código de resultado como en una API: la OLT responde con texto libre, y el éxito muchas veces es… no decir nada. Así responde la marca A a tres intentos de autorizar:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">OLT-NORTE-1(config)# ont add 0/5/3 9 sn EJMP0003A0F1 profile hogar-500</span>
+<span class="ln">  Number of ONTs that can be added: 1, success: 1</span>
+<span class="ln">OLT-NORTE-1(config)#</span>
+<span class="ln"></span>
+<span class="ln">OLT-NORTE-1(config)# ont add 0/5/3 5 sn EJMP0003A0F1 profile hogar-500</span>
+<span class="ln">  Failure: the ONT ID already exists</span>
+<span class="ln">OLT-NORTE-1(config)#</span>
+<span class="ln"></span>
+<span class="ln">OLT-NORTE-1(config)# ont add 0/5/3 9 sn EJMP0003A0F1 profile hogar-5000</span>
+<span class="ln">  Failure: the profile hogar-5000 does not exist</span>
+<span class="ln">OLT-NORTE-1(config)#</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>El primero funcionó; el segundo y el tercero, no. Y los errores no tienen un formato fijo: en la marca A, unos empiezan con <code>Failure:</code> y otros, los de sintaxis, con <code>%</code>; en la marca B son otros. Cada marca, y a veces cada comando, tiene los suyos. El <i>driver</i> necesita una lista de patrones de error por marca, y tratar como error cualquier texto que no esperaba.</p><p>Pero ni siquiera un <i>prompt</i> limpio prueba que todo quedó bien. La conexión pudo cortarse después de escribir y antes de leer; la OLT pudo aceptar el comando y aplicarlo distinto. Por eso la regla de oro del <i>driver</i> de consola es <b>leer después de escribir</b>: después de cada cambio, pedir el estado y compararlo con lo que se quería.</p></div><figure class="fig fig-flujo" id="03-diagrama-4"><div class="lienzo"><svg viewBox="0 0 900 520" style="min-width:720px" role="img" aria-label="Flujo de escribir y verificar: el driver manda ont add 0/5/3 9; la OLT responde con texto y el prompt; el driver revisa el texto contra la lista de errores de la marca y, si encuentra uno, termina con un error que el gestor entiende; si no hay error, pide display ont info 0/5/3, recibe la tabla y compara la fila 9 con lo pedido; si coincide el trabajo está hecho, si no vuelve a la cola o se marca para revisión.">
+  <style>.g34-s{font-size:12px}</style>
+  <defs>
+    <marker id="g34-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="g34-fl-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker>
+  </defs>
+  <rect x="150" y="14" width="200" height="50" rx="10" class="c-apl"/><text x="250" y="45" text-anchor="middle" class="t t-b">Driver marca A</text>
+  <rect x="520" y="14" width="200" height="50" rx="10" class="caja"/><text x="620" y="45" text-anchor="middle" class="t t-b">OLT-NORTE-1</text>
+  <line x1="250" y1="64" x2="250" y2="500" class="vida"/>
+  <line x1="620" y1="64" x2="620" y2="500" class="vida"/>
+
+  <line x1="250" y1="104" x2="618" y2="104" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g34-fl-apl)"/>
+  <text x="262" y="96" class="t g34-s t-mono">① ont add 0/5/3 9 sn EJMP0003A0F1 …</text>
+  <line x1="620" y1="140" x2="252" y2="140" class="ln s-apl" style="stroke-width:2" marker-end="url(#g34-fl-apl)"/>
+  <text x="435" y="158" text-anchor="middle" class="t g34-s">② texto + prompt</text>
+
+  <rect x="20" y="176" width="220" height="74" rx="10" class="caja"/>
+  <text x="32" y="198" class="t g34-s t-b">¿Hay un error conocido?</text>
+  <text x="32" y="216" class="t g34-s t-mono">Failure: … · % …</text>
+  <text x="32" y="236" class="t g34-s" style="fill:var(--warm)">sí → «la posición 9 ya existe»</text>
+  <path d="M250 214 H242" class="ln" style="stroke-width:1.5"/>
+
+  <line x1="250" y1="290" x2="618" y2="290" class="ln s-red ln-d" style="stroke-width:2.2" marker-end="url(#g34-fl-red)"/>
+  <text x="262" y="282" class="t g34-s t-mono k-red">③ display ont info 0/5/3</text>
+  <line x1="620" y1="326" x2="252" y2="326" class="ln s-red ln-d" style="stroke-width:2" marker-end="url(#g34-fl-red)"/>
+  <text x="435" y="344" text-anchor="middle" class="t g34-s k-red">④ la tabla del puerto</text>
+
+  <rect x="20" y="364" width="220" height="110" rx="10" class="caja"/>
+  <text x="32" y="386" class="t g34-s t-b">⑤ Comparar la fila 9</text>
+  <text x="32" y="406" class="t g34-s">serie, perfil y estado</text>
+  <text x="32" y="430" class="t g34-s" style="fill:var(--good)">coinciden → hecho</text>
+  <text x="32" y="452" class="t g34-s" style="fill:var(--warm)">no → cola o revisión</text>
+
+  <g class="t t-xs t-b">
+    <path d="M770 90v70" class="ln s-apl" style="stroke-width:3"/><text x="782" y="128" class="k-apl">ESCRIBIR</text>
+    <path d="M770 176v74" class="ln" style="stroke-width:3"/><text x="782" y="210" class="t-m">REVISAR</text><text x="782" y="224" class="t-m">EL TEXTO</text>
+    <path d="M770 276v74" class="ln s-red" style="stroke-width:3"/><text x="782" y="316" class="k-red">LEER</text>
+    <path d="M770 364v110" class="ln" style="stroke-width:3"/><text x="782" y="420" class="t-m">COMPARAR</text>
+  </g>
+</svg></div><figcaption><b>Escribir y verificar.</b> Dos participantes: el <i>driver</i> y la OLT; el tiempo corre hacia abajo. ① El <i>driver</i> manda <code>ont add 0/5/3 9 …</code>. ② La OLT responde con texto y el <i>prompt</i>. El <i>driver</i> revisa el texto contra la lista de errores de la marca: si encuentra uno, termina con un error que el gestor entiende («la posición 9 ya existe»). ③ Si no hay error, pide <code>display ont info 0/5/3</code> y ④ recibe la tabla. ⑤ Compara la fila 9 con lo pedido: serie, perfil y estado. Si coinciden, el trabajo está hecho; si no, el trabajo vuelve a la cola o se marca para revisión. A la derecha, las fases: escribir, revisar el texto, leer y comparar.</figcaption></figure><div class="prose"><p>Esa verificación es más lenta, porque agrega una lectura a cada cambio. Vale la pena: es la única forma de que el estado observado del inventario diga la verdad, y es la base de las tareas que se pueden repetir sin daño del capítulo 10. Cuando la OLT ofrece algo mejor que la consola, con datos estructurados y transacciones de verdad, el gestor lo usa: eso es el capítulo 5.</p></div><div class="caso"><b>Un caso real</b><p>Un operador FTTH de la región actualizó el firmware de un grupo de OLT un fin de semana, después de probarlo con un técnico que dio de alta y de baja un par de ONT a mano. Todo anduvo. El lunes, su sistema de altas empezó a dejar ONT agregadas sin servicio: el firmware nuevo pedía una confirmación (<code>(y/n)</code>) en un comando que antes no la pedía, el script no la reconocía, esperaba el <i>prompt</i>, se agotaba el tiempo y daba el paso por fallido sin deshacer lo hecho. Lo que cambiaron no fue solo el script: agregaron a su laboratorio una batería de pruebas automáticas que corre todos los comandos del <i>driver</i> contra la OLT con el firmware nuevo antes de actualizar la red, y una regla de que una versión sin plantillas probadas no se instala.</p></div><div class="prose"><p>La consola nunca se va del todo: es la puerta de emergencia de cualquier OLT y, en muchas, la única que permite ciertos cambios. La idea con la que cierra este capítulo: <b>la consola funciona en todas las OLT y se rompe con cualquier cambio: se usa con plantillas probadas, tiempos de espera claros y verificación después de cada cambio.</b></p></div><div class="quiz"><h3>Pruébate</h3><details><summary>¿Qué es el <i>screen scraping</i> y por qué funciona con cualquier OLT?</summary><p>Es manejar una interfaz pensada para personas escribiendo lo que escribiría una persona y extrayendo datos del texto que vuelve. Funciona con cualquier OLT porque todas tienen consola y no le pide al equipo nada que no use ya el técnico.</p></details><details><summary>¿Por qué Telnet es peligroso aunque la red de gestión esté separada?</summary><p>Porque todo viaja sin cifrar, incluida la clave: cualquiera que pueda ver el tráfico de esa red (un equipo comprometido, un puerto espejado, un intruso) la lee.</p></details><details><summary>Un script espera el <i>prompt</i> después de un comando largo y se queda colgado. ¿Cuáles son las dos causas más probables?</summary><p>La paginación (<code>--More--</code> esperando una tecla) o una confirmación (<code>(y/n)</code>) que el script no reconoce. En los dos casos el <i>prompt</i> no llega hasta que alguien responde.</p></details><details><summary>¿Qué ventaja tiene una plantilla TextFSM sobre partir la línea por espacios?</summary><p>Solo acepta líneas que cumplen el patrón de una fila válida, así que ignora encabezados, separadores y avisos; y vive en un archivo aparte, versionado y probado contra salidas guardadas.</p></details><details><summary>¿Cuáles son las dos defensas contra un firmware que mueve una columna?</summary><p>Elegir la plantilla según la versión de firmware (y negarse a leer si no hay plantilla) y validar cada campo (estado, potencia y serie con valores posibles).</p></details><details><summary>La OLT devolvió el <i>prompt</i> sin ningún mensaje después de un <code>ont add</code>. ¿Ya está hecho?</summary><p>No necesariamente. Hay que leer después de escribir y comparar con lo pedido; un <i>prompt</i> limpio no prueba que el cambio quedó como se quería.</p></details></div><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es una clave de equipo (<i>host key</i>) en SSH y qué te protege cuando el cliente avisa que cambió?<small>Pista: busca «SSH known_hosts host key verification».</small></li><li>¿Qué algoritmos de cifrado de SSH se consideran obsoletos y por qué algunos equipos viejos todavía los usan?<small>Pista: busca «SSH deprecated algorithms diffie-hellman-group1-sha1».</small></li><li>¿Qué es la consola serie (RS-232) de un equipo de red y cuándo se usa en lugar de SSH?<small>Pista: busca «out-of-band console server».</small></li><li>¿Qué diferencia hay entre un cuantificador codicioso (<i>greedy</i>) y uno perezoso (<i>lazy</i>) en una expresión regular, y por qué importa al leer tablas?<small>Pista: busca «regex greedy vs lazy quantifiers».</small></li><li>¿Qué es TTP (<i>Template Text Parser</i>) y en qué se diferencia de TextFSM?<small>Pista: busca «ttp template text parser python».</small></li></ol></div><div class="vids"><span>Para saber más</span><a class="vid" href="https://github.com/ktbyers/netmiko" target="_blank" rel="noopener">Netmiko: código y documentación (inglés) <small>herramienta</small></a><a class="vid" href="https://carlmontanari.github.io/scrapli/" target="_blank" rel="noopener">Scrapli: documentación (inglés) <small>herramienta</small></a><a class="vid" href="https://github.com/google/textfsm" target="_blank" rel="noopener">TextFSM, de Google: código y guía de plantillas (inglés) <small>herramienta</small></a><a class="vid" href="https://github.com/networktocode/ntc-templates" target="_blank" rel="noopener">ntc-templates: plantillas TextFSM para equipos de red (inglés) <small>referencia</small></a><a class="vid" href="https://www.rfc-editor.org/rfc/rfc4253" target="_blank" rel="noopener">RFC 4253: el protocolo de transporte de SSH (inglés) <small>norma</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const NOM='OLT-NORTE-1';
+  const base=[[1,'EJMP0001A2B3','hogar-200','Los Sauces 14',-20.95],[2,'EJMP00013170','hogar-200','Casa 246',-22.94],[3,'EJMP0001FFA6','hogar-200','Casa 205',-22.47],[4,'EJMP0001507F','hogar-500-voz','Casa 216',-21.58],[5,'EJMP0002D214','hogar-500-voz','Casa 214',-21.40],[6,'EJMP0002E531','hogar-500','Casa 231',-20.80],[7,'EJMP0001CF35','hogar-500','Casa 232',-22.95],[8,'EJMP00015670','hogar-500','Casa 197',-20.31]];
+  const perf=['hogar-200','hogar-500','hogar-500','hogar-200','hogar-500-voz'];
+  let onts, autofind, modo, pagina, pend, pregunta, sesion=true;
+  function reiniciar(){
+    onts=base.map(o=>({n:o[0],s:o[1],p:o[2],d:o[3],rx:o[4],on:true}));
+    for(let n=10;n<=28;n++){if(n===17)continue;const h=(0x2A31+n*0x1F7)&0xFFFF;onts.push({n,s:'EJMP0001'+h.toString(16).toUpperCase().padStart(4,'0'),p:perf[n%5],d:'Casa '+(193+((n*7)%64)),rx:-(19.6+((n*37)%33)/10),on:n!==21});}
+    autofind=[['0/5/3','EJMP0003A0F1'],['0/5/1','EJMP0003A0F2'],['0/5/6','EJMP0003A0F3']];
+    modo='usuario';pagina=true;pend=[];pregunta=null;
+  }
+  const pr=()=>NOM+({usuario:'>',privilegiado:'#',config:'(config)#'}[modo]);
+  const pad=(t,n)=>String(t).padEnd(n);
+  const term=$('#q3a-term');
+  function esc(t){return t.replace(/&/g,'&amp;').replace(/</g,'&lt;');}
+  function w(t,cls){term.insertAdjacentHTML('beforeend',cls?'<span class="'+cls+'">'+esc(t)+'</span>':esc(t));term.scrollTop=1e6;}
+  function partir(l){return (l.match(/"[^"]*"|\S+/g)||[]).map(x=>x.replace(/"/g,''));}
+  function ejecutar(l){
+    const p=partir(l);if(!p.length)return [];
+    const c=p.slice(0,3).join(' ');
+    if(p[0]==='help')return ['  enable | config | quit | screen-length 0','  display ont info 0/5/3 | display ont autofind','  display ont optical-info 0/5/3 5','  ont add 0/5/3 9 sn SERIE profile PERFIL | ont delete 0/5/3 9'];
+    if(p[0]==='enable'){if(modo==='usuario')modo='privilegiado';return [];}
+    if(p[0]==='config'){if(modo==='usuario')return ['  % Command is not available in user mode (use: enable)'];modo='config';return [];}
+    if(p[0]==='quit'){if(modo==='config'){modo='privilegiado';return [];}sesion=false;return ['  Chau.','(sesión cerrada: aprieta «Nueva sesión»)'];}
+    if(p[0]==='screen-length'&&p[1]){pagina=p[1]!=='0';return [];}
+    if(c==='display ont info'&&p[3]==='0/5/3'){
+      const r='  '+'-'.repeat(76);const L=[r,'  '+pad('F/S/P',8)+pad('ONT-ID',8)+pad('SN',16)+pad('Run-state',11)+pad('Profile',16)+'Description',r];
+      onts.slice().sort((a,b)=>a.n-b.n).forEach(o=>L.push('  '+pad('0/5/3',8)+pad(o.n,8)+pad(o.s,16)+pad(o.on?'online':'offline',11)+pad(o.p,16)+o.d));
+      L.push(r,'  Total: '+onts.length+', online: '+onts.filter(o=>o.on).length);return L;}
+    if(c==='display ont info')return ['  Failure: the port does not exist'];
+    if(c==='display ont autofind'){if(!autofind.length)return ['  Failure: there is no ONT in the autofind list'];const L=['  '+pad('Number',8)+pad('F/S/P',8)+pad('SN',16)+'Found-time'];autofind.forEach((a,i)=>L.push('  '+pad(i+1,8)+pad(a[0],8)+pad(a[1],16)+'2026-11-30 10:4'+i+':07'));L.push('  Total: '+autofind.length);return L;}
+    if(c==='display ont optical-info'){const o=onts.find(x=>x.n===+p[4]&&p[3]==='0/5/3');if(!o)return ['  Failure: the ONT does not exist'];if(!o.on)return ['  Failure: the ONT is not online'];return ['  ONT 0/5/3/'+o.n+'  SN: '+o.s,'  Rx optical power(dBm)          : '+o.rx.toFixed(2),'  Tx optical power(dBm)          : 2.10','  OLT Rx ONT optical power(dBm)  : '+(o.rx-1.6).toFixed(2)];}
+    if(p[0]==='ont'&&['add','delete'].includes(p[1])){
+      if(modo!=='config')return ['  % Command is only available in config mode (use: enable, config)'];
+      if(p[1]==='add'){
+        if(p.length<8||p[4]!=='sn'||p[6]!=='profile')return ['  % Incomplete command: ont add F/S/P ONT-ID sn SN profile NAME'];
+        if(p[2]!=='0/5/3')return ['  Failure: the port does not exist'];
+        if(!/^EJMP[0-9A-F]{8}$/.test(p[5].toUpperCase()))return ['  Failure: the serial number is not valid'];
+        if(!['hogar-200','hogar-500','hogar-500-voz','hogar-1000'].includes(p[7]))return ['  Failure: the profile '+p[7]+' does not exist'];
+        if(onts.some(o=>o.n===+p[3]))return ['  Failure: the ONT ID already exists'];
+        if(onts.some(o=>o.s===p[5].toUpperCase()))return ['  Failure: the serial number already exists'];
+        const af=autofind.findIndex(a=>a[1]===p[5].toUpperCase()&&a[0]==='0/5/3');
+        onts.push({n:+p[3],s:p[5].toUpperCase(),p:p[7],d:'',rx:-21.1,on:af>=0});if(af>=0)autofind.splice(af,1);
+        return ['  Number of ONTs that can be added: 1, success: 1'];}
+      if(p.length!==4)return ['  % Incomplete command: ont delete F/S/P ONT-ID'];
+      const i=onts.findIndex(o=>o.n===+p[3]&&p[2]==='0/5/3');if(i<0)return ['  Failure: the ONT does not exist'];
+      pregunta={t:'  Are you sure to delete ONT '+p[2]+'/'+p[3]+'? (y/n)[n]:',f:()=>{onts.splice(i,1);return ['  Number of ONTs that can be deleted: 1, success: 1'];}};return [];}
+    return ["  % Unknown command, the error locates at '^': "+l];
+  }
+  function volcar(L){
+    if(pagina&&L.length>20){L.slice(0,20).forEach(x=>w(x+'\n'));pend=L.slice(20);w('--More--','q3a-mas');return 'mas';}
+    L.forEach(x=>w(x+'\n',/Failure|% /.test(x)?'q3a-err':''));return 'fin';
+  }
+  function linea(l){
+    if(!sesion)return 'cerrada';
+    if(pend.length){
+      w('\r\n');
+      if(l.trim()==='q'){pend=[];w(pr(),'');return 'prompt';}
+      const L=pend;pend=[];const r=volcar(L);if(r==='mas')return 'mas';w(pr());return 'prompt';
+    }
+    if(pregunta){w(l+'\n','q3a-cmd');const q=pregunta;pregunta=null;if(/^y/i.test(l.trim()))q.f().forEach(x=>w(x+'\n'));w(pr());return 'prompt';}
+    w(l+'\n','q3a-cmd');
+    const L=ejecutar(l);
+    if(pregunta){L.forEach(x=>w(x+'\n'));w(pregunta.t,'q3a-mas');return 'pregunta';}
+    const r=volcar(L);if(r==='mas')return 'mas';
+    if(sesion)w(pr());return 'prompt';
+  }
+  function abrir(){reiniciar();sesion=true;term.textContent='';w('\n  Bienvenido a '+NOM+' (OLT simulada marca A, firmware A-5.2)\n  Escriba help para ver los comandos.\n\n');w(pr());}
+  function enviar(){const v=$('#q3a-in').value;$('#q3a-in').value='';const r=linea(v);informar(r);$('#q3a-in').focus();}
+  function informar(r){
+    const m={mas:'<span class="warn">La OLT se detuvo en --More--: espera una tecla. Aprieta Enviar (vacío) para la página siguiente o escribe q para cortar.</span>',pregunta:'<span class="warn">La OLT pregunta antes de borrar. Escribe y para confirmar o n para cancelar.</span>',prompt:'<span>Modo: '+modo+' · prompt '+pr()+'</span>',cerrada:'<span>La sesión está cerrada.</span>'}[r];
+    $('#q3a-out').innerHTML=m||'';
+  }
+  $('#q3a-env').addEventListener('click',enviar);
+  $('#q3a-in').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();enviar();}else if(e.key===' '&&pend.length&&!$('#q3a-in').value){e.preventDefault();enviar();}});
+  document.querySelectorAll('[id="03-lab-1"] .q3a-atajos button').forEach(b=>b.addEventListener('click',()=>{$('#q3a-in').value=b.textContent;enviar();}));
+  $('#q3a-limpiar').addEventListener('click',()=>{abrir();informar('prompt');});
+  $('#q3a-robot').addEventListener('click',()=>{
+    abrir();const sabe=$('#q3a-sabe').value==='si',to=+$('#q3a-to').value;
+    const pasos=[];let t=0;
+    const rob=(txt)=>w('\n[robot] '+txt+'\n','q3a-rob');
+    rob('conectado por SSH a 127.0.0.1:2201 · espera el patrón '+NOM+'[>#]  ✓ ('+(t+=0.4).toFixed(1)+' s)');
+    rob('escribe: display ont info 0/5/3 · espera '+(sabe?'--More-- o el prompt':'el prompt'));
+    let r=linea('display ont info 0/5/3');t+=0.3;
+    let pags=1, ok=true;
+    while(r==='mas'){
+      if(!sabe){rob('ve «--More--», pero no es lo que espera… sigue esperando el prompt');rob('pasaron '+to+' s: tiempo de espera agotado. Corta la lectura y reporta un error.');ok=false;break;}
+      rob('encontró --More-- (página '+pags+') · manda un espacio');pags++;r=linea(' ');t+=0.2;
+    }
+    if(ok)rob('encontró el prompt '+pr()+' · '+pags+' páginas en '+t.toFixed(1)+' s · fin de la lectura');
+    $('#q3a-out').innerHTML=ok?'<span class="ok">El robot leyó la tabla completa: '+pags+' páginas, 26 ONT. Esperó dos patrones distintos y respondió a cada --More-- con un espacio.</span>':'<span class="warn">El robot se quedó colgado en la página 1 durante '+to+' s: el prompt no llega hasta que alguien aprieta una tecla. Por eso cada espera acepta todos los patrones posibles, o se apaga la paginación con screen-length 0.</span>';
+  });
+  abrir();informar('prompt');
+})();
+</script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const D=[[1,'EJMP0001A2B3','online','hogar-200','Los Sauces 14'],[2,'EJMP00013170','online','hogar-200','Casa 246'],[3,'EJMP0001FFA6','online','hogar-200','Casa 205'],[4,'EJMP0001507F','online','hogar-500-voz','Casa 216'],[5,'EJMP0002D214','online','hogar-500-voz','Casa 214'],[6,'EJMP0002E531','online','hogar-500','Casa 231'],[21,'EJMP0001147A','offline','hogar-500','Casa 250']];
+  const pad=(t,n)=>String(t).padEnd(n);
+  function salida(fw,av){
+    const r='  '+'-'.repeat(76), nueva=fw==='5.3';
+    const enc=nueva?['F/S/P','ONT-ID','Run-state','SN','Profile','Description']:['F/S/P','ONT-ID','SN','Run-state','Profile','Description'];
+    const an=nueva?[8,8,11,16,16]:[8,8,16,11,16];
+    const fila=c=>'  '+c.slice(0,5).map((x,i)=>pad(x,an[i])).join('')+c[5];
+    const L=[r,fila(enc),r];
+    D.forEach((d,i)=>{const c=nueva?['0/5/3',d[0],d[2],d[1],d[3],d[4]]:['0/5/3',d[0],d[1],d[2],d[3],d[4]];L.push(fila(c));if(av==='si'&&i===3)L.push('  ! 10:41:07 ONT 0/5/3/9 SN EJMP0003A0F1 is found');});
+    L.push(r,'  Total: 7, online: 6');return L;
+  }
+  const RE52=/^\s+(\d+\/\d+\/\d+)\s+(\d+)\s+(EJMP[0-9A-F]{8})\s+(online|offline)\s+(\S+)\s*(.*)$/;
+  const RE53=/^\s+(\d+\/\d+\/\d+)\s+(\d+)\s+(online|offline)\s+(EJMP[0-9A-F]{8})\s+(\S+)\s*(.*)$/;
+  function leer(L,met,fw){
+    const out=[];
+    if(met==='pos'){L.forEach(l=>{const w=l.trim().split(/\s+/);if(w.length>=5&&!/^-+$/.test(w[0])&&w[0]!=='F/S/P'&&w[0]!=='Total:')out.push({ont:w[1],serie:w[2],estado:w[3],perfil:w[4]});});return {out};}
+    if(met==='re'||(met==='ver'&&fw==='5.2')){L.forEach(l=>{const m=l.match(RE52);if(m)out.push({ont:m[2],serie:m[3],estado:m[4],perfil:m[5]});});return {out,plantilla:'marca A, A-5.2'};}
+    if(met==='ver'){L.forEach(l=>{const m=l.match(RE53);if(m)out.push({ont:m[2],serie:m[4],estado:m[3],perfil:m[5]});});return {out,plantilla:'marca A, A-5.3'};}
+    // por encabezado: ubica columnas por nombre y valida cada fila
+    const h=L.find(l=>/F\/S\/P/.test(l)).trim().split(/\s+/);
+    const ix=k=>h.indexOf(k);
+    L.forEach(l=>{const w=l.trim().split(/\s+/);if(!/^\d+\/\d+\/\d+$/.test(w[0]))return;const f={ont:w[ix('ONT-ID')],serie:w[ix('SN')],estado:w[ix('Run-state')],perfil:w[ix('Profile')]};if(/^EJMP[0-9A-F]{8}$/.test(f.serie)&&/^(online|offline)$/.test(f.estado))out.push(f);});
+    return {out};
+  }
+  const ok={ont:v=>/^\d+$/.test(v),serie:v=>/^EJMP[0-9A-F]{8}$/.test(v),estado:v=>/^(online|offline)$/.test(v),perfil:v=>/^hogar-/.test(v||'')};
+  function act(){
+    const fw=$('#q3b-fw').value,met=$('#q3b-met').value,av=$('#q3b-av').value;
+    const L=salida(fw,av);
+    $('#q3b-raw').innerHTML=L.map(l=>{const e=l.replace(/&/g,'&amp;').replace(/</g,'&lt;');return /^\s+!/.test(l)?'<span class="q3b-av">'+e+'</span>':e;}).join('\n');
+    const r=leer(L,met,fw);let malas=0;
+    let h='<tr><th>ONT</th><th>serie</th><th>estado</th><th>perfil</th></tr>';
+    r.out.forEach(f=>{let bad=false;h+='<tr>'+['ont','serie','estado','perfil'].map(k=>{const b=!ok[k](f[k]);bad=bad||b;return '<td'+(b?' class="mal"':'')+'>'+(f[k]===undefined?'—':f[k])+'</td>';}).join('')+'</tr>';if(bad)malas++;});
+    $('#q3b-tab').innerHTML=h;
+    const buenas=r.out.length-malas;
+    let m='<span class="big">'+r.out.length+' filas leídas · '+buenas+' correctas · '+malas+' con datos imposibles · la OLT dice Total: 7</span>';
+    if(met==='pos'&&fw==='5.3')m+='<span class="warn">Por posición, la tercera palabra ahora es el estado: el gestor cree que la serie es «online». Así fue el martes de Daniela.</span>';
+    if(met==='pos'&&av==='si')m+='<span class="warn">El aviso también se partió por espacios y se volvió una «ONT» inventada.</span>';
+    if(met==='re'&&fw==='5.3')m+='<span class="warn">La expresión de A-5.2 no reconoce ninguna fila: 0 de 7. No inventa datos, pero si el gestor no compara con el Total, cree que el puerto está vacío.</span>';
+    if(met==='ver')m+='<span class="ok">El driver leyó la versión ('+r.plantilla+') y eligió la plantilla que corresponde. Si llega una versión sin plantilla, se niega a leer y avisa.</span>';
+    if(met==='enc')m+='<span class="ok">Ubica cada columna por su nombre en el encabezado y descarta lo que no valida. Resiste el cambio de orden, pero no un cambio de nombre de columna: por eso también conviene probar cada versión.</span>';
+    if((met==='re'||met==='ver'||met==='enc')&&av==='si')m+='<span>El aviso no cumple el patrón de una fila y se descarta.</span>';
+    if(buenas===7&&r.out.length===7)m+='<span class="ok">Las 7 filas coinciden con el Total de la OLT.</span>';
+    $('#q3b-out').innerHTML=m;
+  }
+  ['#q3b-fw','#q3b-met','#q3b-av'].forEach(s=>$(s).addEventListener('change',act));
+  act();
+})();
+</script>
+</body>
+</html>

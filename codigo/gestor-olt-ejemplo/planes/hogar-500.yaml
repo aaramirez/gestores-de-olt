@@ -1,0 +1,14 @@
+# Plan «Hogar 500» de Fibra Ejemplo (el cambio de plan de ejemplo es de 200 a 500).
+nombre: hogar-500
+version: 1
+comercial: "Hogar 500"
+bajada_mbps: 500
+subida_mbps: 250
+servicios:
+  - tipo: internet
+    vlan: 100
+marcas:
+  A:
+    perfil: hogar-500
+  B:
+    perfil: hogar-500

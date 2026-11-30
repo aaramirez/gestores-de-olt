@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Seguridad · Gestores de OLT: el software que administra la red de fibra · Gestores de OLT: el software que administra la red de fibra</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se diseña y se construye el software que administra muchas OLT de varias marcas: la arquitectura, las formas de hablar con cada equipo (consola, SNMP, NETCONF/YANG y APIs), los traductores por marca, el modelo de datos, el autodescubrimiento de ONT, las plantillas de planes, las tareas idempotentes, la reconciliación, la API hacia los demás sistemas, la seguridad, la escala y las pruebas, con Python.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="seguridad">
+<header class="topbar"><a class="brand" href="index.html"><b>Gestores</b> de OLT</a><span class="eyebrow">Curso visual e interactivo · Telco</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 15 DE 16</span><h1>Seguridad: credenciales, roles, auditoría y varios clientes</h1><p class="lede">Quien entra al gestor puede cambiar todas las OLT. Este capítulo guarda las claves en una bóveda, le da a cada persona solo lo que necesita, anota cada comando con su dueño y, cuando el gestor atiende a varios operadores, encierra a cada uno en sus datos.</p></header>
+<section><div class="prose"><p>El lunes en que el gestor de Fibra Ejemplo iba a pasar de las pruebas a las veinte OLT de las centrales Norte, Centro y Sur, Irene, del área de seguridad, pidió media hora antes de dar el visto bueno. Abrió el repositorio y buscó una sola palabra: <code>clave</code>. La encontró en tres lugares. En <code>config.py</code>, <code>OLT_CLAVE = "gestor123"</code>. En una tabla de la base de datos, la columna <code>olt.clave</code>, con el texto a la vista. Y en el registro de un trabajador, que al fallar una conexión imprimía el usuario y la clave «para depurar».</p><p>En el laboratorio, <code>gestor</code> / <code>gestor123</code> es la credencial de la OLT simulada y no protege nada. En producción, esa misma línea de código abría las veinte OLT. Irene no preguntó si el código funcionaba; preguntó otra cosa: «Si alguien se lleva este repositorio, o una copia de la base, o los registros de un día, ¿qué puede hacer?». La respuesta de Valentina, la líder técnica, fue honesta: «Todo».</p><p>Este capítulo es la lista de lo que hicieron después: dónde viven las claves, quién puede hacer qué, cómo queda anotado cada comando, por qué camino llega el gestor a las OLT y qué cambia cuando el mismo gestor atiende a varios operadores.</p></div></section>
+<section><h2>El riesgo en una frase: un gestor comprometido es una red de acceso comprometida</h2><div class="prose"><p>Un <b>gestor de OLT</b> (<i>OLT manager</i>) es el programa que pone muchas <b>OLT</b> (<i>Optical Line Terminal</i>, terminal de línea óptica, el equipo de la central que enciende la fibra de cientos de casas) detrás de una sola pantalla y una sola API. Esa es su gracia y también su peligro: concentra en un solo lugar el poder que antes estaba repartido entre técnicos, consolas y planillas.</p></div><div class="analogia"><b>Imagínalo así</b><p>Piensa en el llavero maestro de un edificio de departamentos. Con una llave por puerta, quien roba una entra a un departamento. Con el llavero maestro, entra a todos, y además puede cambiar las cerraduras. Nadie deja de usar llaveros maestros por eso: se guardan en una caja fuerte, se anota quién los saca y cuándo, solo los lleva quien los necesita y para lo que los necesita, y si un día faltan, el registro dice quién los tuvo por última vez.</p></div><div class="prose"><p>El gestor es ese llavero. Con sus credenciales, alguien puede borrar las ONT de un puerto y dejar sin servicio a 64 casas en un segundo, o repetirlo en todos los puertos de una OLT. Puede cambiarle el plan a cualquiera, autorizar una <b>ONT</b> (<i>Optical Network Terminal</i>, terminal de red óptica, el equipo de fibra en la casa) robada, o leer la configuración completa de cada OLT, con sus comunidades SNMP y sus usuarios. Si el gestor crece a las 48 OLT de toda la red, el radio de daño son unos cien mil clientes.</p><p>Para pensarlo con orden conviene separar tres preguntas que la seguridad hace siempre:</p><ul><li><b>¿Por dónde se puede entrar?</b> Es la <b>superficie de ataque</b> (<i>attack surface</i>): la pantalla web, la API que usan el OSS y el BSS, el servidor donde corre el gestor, su base de datos, sus respaldos, sus registros, las bibliotecas que importa y el camino de red hasta las OLT.</li><li><b>¿Qué puede hacer quien entra?</b> Depende de qué credencial consiguió y de qué permisos tiene esa credencial.</li><li><b>¿Nos daríamos cuenta, y podríamos reconstruir qué pasó?</b> Es la auditoría.</li></ul></div><figure class="fig fig-arquitectura" id="15-diagrama-1"><div class="lienzo"><svg viewBox="0 0 960 520" style="min-width:760px" role="img" aria-label="El radio de daño de un gestor de OLT: a la izquierda, cinco puertas de entrada (usuario con clave robada, clave de API de un sistema vecino, servidor o base de datos, respaldo o registro olvidado, biblioteca con una falla); en el centro, el gestor con su API, trabajadores, base de datos y registros; a la derecha, las veinte OLT de las centrales Norte, Centro y Sur y las ONT de cada casa que alcanza quien entra. Abajo, tres defensas: la bóveda guarda las claves de las OLT, los roles limitan lo que hace cada usuario y la auditoría anota cada comando.">
+  <defs>
+    <marker id="o15d1-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--warm)"/></marker>
+    <marker id="o15d1-fm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--muted)"/></marker>
+  </defs>
+  
+  <rect x="10" y="10" width="250" height="400" rx="12" class="d-inet"/>
+  <text x="24" y="34" class="t t-xs t-b k-inet">POR DÓNDE SE ENTRA</text>
+  <rect x="290" y="10" width="330" height="400" rx="12" class="d-sis"/>
+  <text x="304" y="34" class="t t-xs t-b k-sis">EL GESTOR DE OLT</text>
+  <rect x="650" y="10" width="300" height="400" rx="12" class="d-oper"/>
+  <text x="664" y="34" class="t t-xs t-b k-oper">LO QUE ALCANZA</text>
+
+  
+  <g class="t t-s">
+    <rect x="24" y="52" width="222" height="52" rx="8" class="caja"/><text x="36" y="74" class="t t-b">① Usuario de la pantalla</text><text x="36" y="92" class="t t-s t-m">con su clave robada</text>
+    <rect x="24" y="118" width="222" height="52" rx="8" class="caja"/><text x="36" y="140" class="t t-b">② Clave de API</text><text x="36" y="158" class="t t-s t-m">de un sistema vecino (OSS, BSS)</text>
+    <rect x="24" y="184" width="222" height="52" rx="8" class="caja"/><text x="36" y="206" class="t t-b">③ El servidor</text><text x="36" y="224" class="t t-s t-m">o una copia de su base de datos</text>
+    <rect x="24" y="250" width="222" height="52" rx="8" class="caja"/><text x="36" y="272" class="t t-b">④ Un respaldo o un registro</text><text x="36" y="290" class="t t-s t-m">olvidado con secretos adentro</text>
+    <rect x="24" y="316" width="222" height="52" rx="8" class="caja"/><text x="36" y="338" class="t t-b">⑤ Una biblioteca de terceros</text><text x="36" y="356" class="t t-s t-m">con una falla conocida</text>
+  </g>
+  <g class="ln s-warm" style="stroke-width:1.8">
+    <path d="M246 78 C270 78 270 200 312 210" marker-end="url(#o15d1-fl)"/>
+    <path d="M246 144 C268 144 270 210 312 214" marker-end="url(#o15d1-fl)"/>
+    <path d="M246 210 L312 218" marker-end="url(#o15d1-fl)"/>
+    <path d="M246 276 C268 276 270 226 312 222" marker-end="url(#o15d1-fl)"/>
+    <path d="M246 342 C270 342 270 236 312 226" marker-end="url(#o15d1-fl)"/>
+  </g>
+
+  
+  <rect x="316" y="60" width="280" height="330" rx="12" class="c-apl"/>
+  <text x="456" y="86" text-anchor="middle" class="t t-b">Gestor de OLT</text>
+  <rect x="336" y="104" width="114" height="44" rx="8" class="caja"/><text x="393" y="131" text-anchor="middle" class="t t-s">API y pantalla</text>
+  <rect x="462" y="104" width="114" height="44" rx="8" class="caja"/><text x="519" y="131" text-anchor="middle" class="t t-s">Cola</text>
+  <rect x="336" y="162" width="240" height="44" rx="8" class="caja"/><text x="456" y="189" text-anchor="middle" class="t t-s">Trabajadores y drivers por marca</text>
+  <rect x="336" y="220" width="114" height="44" rx="8" class="caja"/><text x="393" y="247" text-anchor="middle" class="t t-s">Base de datos</text>
+  <rect x="462" y="220" width="114" height="44" rx="8" class="caja"/><text x="519" y="247" text-anchor="middle" class="t t-s">Registros</text>
+  <text x="456" y="296" text-anchor="middle" class="t t-s">Si sus credenciales caen,</text>
+  <text x="456" y="314" text-anchor="middle" class="t t-s">quien entra habla con las OLT</text>
+  <text x="456" y="332" text-anchor="middle" class="t t-s">como si fuera el gestor.</text>
+
+  <path d="M596 222 L668 222" class="ln s-warm" style="stroke-width:3" marker-end="url(#o15d1-fl)"/>
+
+  
+  <g>
+    <rect x="672" y="60" width="262" height="52" rx="8" class="caja"/><text x="686" y="82" class="t t-b">20 OLT</text><text x="686" y="100" class="t t-s t-m">centrales Norte, Centro y Sur</text>
+    <rect x="672" y="126" width="262" height="52" rx="8" class="caja"/><text x="686" y="148" class="t t-b">Cada puerto PON</text><text x="686" y="166" class="t t-s t-m">borrar uno deja 64 casas sin servicio</text>
+    <rect x="672" y="192" width="262" height="52" rx="8" class="caja"/><text x="686" y="214" class="t t-b">Cada ONT de cada casa</text><text x="686" y="232" class="t t-s t-m">planes, altas y bajas</text>
+    <rect x="672" y="258" width="262" height="52" rx="8" class="caja"/><text x="686" y="280" class="t t-b">La configuración leída</text><text x="686" y="298" class="t t-s t-m">usuarios y comunidades SNMP</text>
+    <rect x="672" y="324" width="262" height="52" rx="8" class="caja"/><text x="686" y="346" class="t t-b">Toda la red: 48 OLT</text><text x="686" y="364" class="t t-s t-m">unos 100.000 clientes</text>
+  </g>
+
+  
+  <text x="20" y="444" class="t t-xs t-b k-warm">LAS TRES DEFENSAS DE ESTE CAPÍTULO</text>
+  <rect x="20" y="456" width="290" height="50" rx="8" class="caja" style="stroke:var(--warm)"/>
+  <text x="34" y="478" class="t t-b">Roles y MFA</text><text x="34" y="496" class="t t-s t-m">limitan lo que hace cada usuario (①②)</text>
+  <rect x="330" y="456" width="290" height="50" rx="8" class="caja" style="stroke:var(--warm)"/>
+  <text x="344" y="478" class="t t-b">Bóveda de secretos</text><text x="344" y="496" class="t t-s t-m">las claves de las OLT no están ahí (③④)</text>
+  <rect x="640" y="456" width="300" height="50" rx="8" class="caja" style="stroke:var(--warm)"/>
+  <text x="654" y="478" class="t t-b">Auditoría de cada comando</text><text x="654" y="496" class="t t-s t-m">si alguien entra, queda escrito qué hizo</text>
+</svg></div><figcaption><b>El radio de daño de un gestor.</b> En el centro, el gestor de OLT con sus piezas (API, trabajadores, base de datos y registros). A la izquierda, las cinco puertas por las que alguien puede entrar: un usuario de la pantalla con su clave robada, la clave de API de un sistema vecino, el servidor o su base de datos, un respaldo o un registro olvidado y una biblioteca de terceros con una falla. A la derecha, lo que alcanza quien entra con las credenciales del gestor: las OLT de las centrales Norte, Centro y Sur y, detrás de ellas, cada ONT de cada casa. Abajo, con borde rojo, las tres defensas de este capítulo: los roles y el segundo factor limitan lo que hace cada usuario, la bóveda hace que las claves de las OLT no estén en el servidor ni en sus copias, y la auditoría deja escrito qué hizo quien haya entrado.</figcaption></figure><div class="prose"><p>La seguridad de un gestor no se arregla con una sola medida. Se arma en capas, y cada una supone que la anterior puede fallar: aunque roben la clave de un usuario, ese usuario no puede borrar; aunque alguien borre, queda escrito quién fue; aunque alguien entre al servidor, las claves de las OLT no están ahí.</p></div></section>
+<section><h2>Credenciales de las OLT en una bóveda, nunca en el código ni en la base de datos</h2><div class="prose"><p>Un gestor maneja muchos <b>secretos</b> (<i>secrets</i>), los datos que dan acceso a algo: el usuario y la clave SSH de cada OLT, sus claves privadas si la OLT acepta llaves, los usuarios de <b>SNMPv3</b> (<i>Simple Network Management Protocol version 3</i>, la versión con usuarios y cifrado del protocolo de lectura de los capítulos 4 y 14) o las comunidades de las versiones viejas, la clave de la base de datos, las claves de API de los sistemas que le hablan y los certificados de sus conexiones cifradas.</p><p>Los tres lugares donde Irene encontró <code>gestor123</code> son los tres errores clásicos:</p><ul><li><b>En el código.</b> Todo el que puede leer el repositorio, y toda copia que se haga de él, tiene la clave. Y la historia de Git la recuerda aunque se borre la línea mañana.</li><li><b>En la base de datos, en texto plano.</b> Quien consigue una copia de la base, o una consulta de solo lectura mal protegida, se lleva las claves de todas las OLT junto con el inventario.</li><li><b>En los registros.</b> Los registros se copian a otros sistemas, se mandan por correo cuando hay un problema y se guardan meses. Un secreto en un registro está en todas partes.</li></ul><p>La solución es una <b>bóveda de secretos</b> (<i>secrets vault</i>): un servicio aparte cuyo único trabajo es guardar secretos cifrados y entregarlos, uno a uno, a quien demuestre que tiene derecho a pedirlos. Son ejemplos públicos del mercado HashiCorp Vault y su derivado abierto OpenBao, y los gestores de secretos de cada nube (AWS Secrets Manager, Azure Key Vault, Google Secret Manager). Todos ofrecen lo mismo en lo esencial:</p><ol class="steps"><li><span><b>Los secretos se guardan cifrados</b> y separados de los datos del gestor. Una copia de la base del gestor no trae ninguna clave.</span></li><li><span><b>Cada programa se identifica</b> ante la bóveda con su propia identidad (un certificado, un rol de la nube o un token de corta vida) y recibe solo los secretos de su <b>ruta</b> (<i>path</i>). El colector lee <code>olt/lectura/*</code>; el trabajador, <code>olt/escritura/*</code>.</span></li><li><span><b>El secreto se entrega con un arriendo</b> (<i>lease</i>): vale por un tiempo y después hay que volver a pedirlo. Si un trabajador queda comprometido, el daño dura lo que dura su arriendo.</span></li><li><span><b>Cada entrega queda anotada</b>: qué identidad pidió qué secreto y cuándo.</span></li><li><span><b>Rotar es fácil</b>: se cambia la clave en un solo lugar y todos los programas la reciben en su próximo pedido.</span></li></ol></div><figure class="fig fig-flujo" id="15-diagrama-2"><div class="lienzo"><svg viewBox="0 0 960 600" style="min-width:780px" role="img" aria-label="Flujo de un comando con credencial prestada y auditado. Participantes: trabajador del gestor, bóveda de secretos, OLT-NORTE-1 y registro de auditoría. 1, el trabajador toma un trabajo de la cola y se presenta ante la bóveda con su identidad. 2, la bóveda comprueba que esa identidad puede leer la ruta de escritura de esa OLT. 3, la bóveda entrega usuario y clave con un arriendo de quince minutos. 4, el trabajador abre la sesión SSH. 5, envía el comando ont delete. 6, la OLT responde success. 7, el trabajador escribe en el registro quién pidió, la orden, el comando sin la clave y la respuesta. 8, vence el arriendo y la credencial ya no sirve para pedir más. Fases: obtener la credencial, usarla y dejar constancia.">
+  <defs>
+    <marker id="o15d2-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="o15d2-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-tra)"/></marker>
+    <marker id="o15d2-w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--warm)"/></marker>
+  </defs>
+  
+  <rect x="20" y="14" width="160" height="54" rx="10" class="c-apl"/><text x="100" y="38" text-anchor="middle" class="t t-b">Trabajador</text><text x="100" y="56" text-anchor="middle" class="t t-s">del gestor</text>
+  <rect x="220" y="14" width="160" height="54" rx="10" class="caja"/><text x="300" y="38" text-anchor="middle" class="t t-b">Bóveda</text><text x="300" y="56" text-anchor="middle" class="t t-s t-m">de secretos</text>
+  <rect x="440" y="14" width="160" height="54" rx="10" class="caja"/><text x="520" y="38" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-1</text><text x="520" y="56" text-anchor="middle" class="t t-s t-m">marca A, por SSH</text>
+  <rect x="640" y="14" width="160" height="54" rx="10" class="caja"/><text x="720" y="38" text-anchor="middle" class="t t-b">Registro</text><text x="720" y="56" text-anchor="middle" class="t t-s t-m">de auditoría</text>
+  <line x1="100" y1="68" x2="100" y2="560" class="vida"/>
+  <line x1="300" y1="68" x2="300" y2="560" class="vida"/>
+  <line x1="520" y1="68" x2="520" y2="560" class="vida"/>
+  <line x1="720" y1="68" x2="720" y2="560" class="vida"/>
+
+  
+  <text x="108" y="100" class="t t-s">① trabajo t-55190 de la cola</text>
+  <line x1="100" y1="128" x2="298" y2="128" class="ln s-apl" style="stroke-width:2" marker-end="url(#o15d2-apl)"/>
+  <text x="108" y="120" class="t t-s">«soy trabajador-2» (certificado)</text>
+  
+  <rect x="306" y="140" width="200" height="40" rx="6" class="caja"/>
+  <text x="314" y="157" class="t t-s">② ¿puede leer la ruta</text><text x="314" y="173" class="t t-s t-mono">olt/escritura/OLT-NORTE-1?</text>
+  
+  <line x1="300" y1="206" x2="102" y2="206" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#o15d2-apl)"/>
+  <text x="110" y="198" class="t t-s">③ usuario y clave · arriendo 15 min</text>
+
+  
+  <line x1="100" y1="262" x2="518" y2="262" class="ln s-tra ln-d" style="stroke-width:2" marker-end="url(#o15d2-tra)"/>
+  <text x="108" y="254" class="t t-s k-tra">④ abre la sesión SSH con esa credencial</text>
+  
+  <line x1="100" y1="312" x2="518" y2="312" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#o15d2-apl)"/>
+  <text x="108" y="304" class="t t-s">⑤ <tspan class="t-mono t-b">ont delete 0/5/6 12</tspan></text>
+  
+  <line x1="520" y1="356" x2="102" y2="356" class="ln s-apl" style="stroke-width:2" marker-end="url(#o15d2-apl)"/>
+  <text x="300" y="348" class="t t-s">⑥ <tspan class="t-mono">success</tspan></text>
+
+  
+  <line x1="100" y1="412" x2="718" y2="412" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#o15d2-apl)"/>
+  <text x="108" y="404" class="t t-s">⑦ quién: api:oss · orden: OS-81307 · comando (sin clave) · respuesta · origen</text>
+  <rect x="566" y="424" width="236" height="40" rx="6" class="caja"/>
+  <text x="576" y="441" class="t t-s">solo se agrega, nunca se edita;</text><text x="576" y="457" class="t t-s">cada entrada guarda la huella previa</text>
+
+  
+  <line x1="300" y1="510" x2="102" y2="510" class="ln s-warm ln-d" style="stroke-width:2" marker-end="url(#o15d2-w)"/>
+  <text x="110" y="502" class="t t-s k-warm">⑧ vence el arriendo: hay que volver a pedir</text>
+  <text x="480" y="586" text-anchor="middle" class="t t-s t-m">La clave nunca se escribe en el código, en la base de datos ni en el registro: vive en la bóveda y se presta por un rato.</text>
+
+  
+  <g class="t t-xs t-b">
+    <path d="M836 92v124" class="ln s-apl" style="stroke-width:3"/><text x="846" y="150" class="k-apl">OBTENER</text><text x="846" y="164" class="t-m">1 ida y vuelta</text><text x="846" y="178" class="t-m">a la bóveda</text>
+    <path d="M836 244v126" class="ln s-tra" style="stroke-width:3"/><text x="846" y="300" class="k-tra">USAR</text><text x="846" y="314" class="t-m">sesión y comandos</text>
+    <path d="M836 396v126" class="ln s-apl" style="stroke-width:3"/><text x="846" y="452" class="k-apl">CONSTANCIA</text><text x="846" y="466" class="t-m">registro y</text><text x="846" y="480" class="t-m">fin del arriendo</text>
+  </g>
+</svg></div><figcaption><b>Un comando con credencial prestada y auditado.</b> Cuatro participantes: el trabajador del gestor, la bóveda, la OLT <code>OLT-NORTE-1</code> y el registro de auditoría; el tiempo corre hacia abajo. ① El trabajador toma de la cola el trabajo de una orden y se presenta ante la bóveda con su identidad. ② La bóveda revisa que esa identidad puede leer la ruta de escritura de esa OLT y ③ le entrega usuario y clave con un arriendo de quince minutos. ④ El trabajador abre la sesión SSH y ⑤ envía el comando; ⑥ la OLT responde. ⑦ El trabajador escribe en el registro quién pidió, por qué orden, el comando enviado (sin la clave) y la respuesta. ⑧ Al vencer el arriendo, el trabajador tiene que volver a pedir la credencial, y la bóveda vuelve a revisar si puede. A la derecha, las tres fases: obtener la credencial, usarla y dejar constancia.</figcaption></figure><div class="prose"><h3>Rotar sin dolor y separar lectura de escritura</h3><p>Una bóveda vale poco si la clave de la OLT es la misma desde hace cuatro años. <b>Rotar</b> (<i>rotate</i>) es cambiarla cada cierto tiempo y cada vez que alguien que la conocía se va del equipo. El gestor puede hacerlo él mismo con un trabajo programado: entra a la OLT con la clave vigente, crea la nueva, comprueba que funciona con una segunda conexión, la guarda en la bóveda y recién entonces borra la vieja. Es la misma lógica de pasos verificables y vuelta atrás del <a href="10-tareas-idempotentes.html">capítulo 10</a>: si la comprobación falla, la clave vieja sigue en su lugar y nada se rompe.</p><p>La segunda idea es tener <b>dos cuentas por OLT</b>: una de solo lectura para el colector y para las pantallas de diagnóstico, y otra que puede configurar, solo para los trabajadores. Casi todas las OLT permiten usuarios con distintos niveles de privilegio (cómo se configuran está en el capítulo de <a href="https://aaramirez.github.io/olt/10-seguridad-del-acceso.html" target="_blank" rel="noopener">seguridad del acceso de «OLT»</a>). Así, si alguien abusa del colector, que corre todo el día y habla con todas las OLT, solo puede mirar.</p><p>Dos detalles que se olvidan. La configuración que el gestor lee para reconciliar (capítulo 11) trae los usuarios de la OLT, sus claves cifradas y las comunidades SNMP: esas copias son tan sensibles como los secretos y se guardan con el mismo cuidado. Y los comandos que llevan un dato secreto, como la clave de una cuenta de voz que se le carga a una ONT, se anotan en el registro con ese dato tachado (<code>****</code>).</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Guarda la clave de la OLT simulada fuera del código</h3></div><p>Vas a guardar la credencial de laboratorio de la OLT simulada (<code>gestor123</code>) en el almacén de claves de tu sistema operativo con <b>keyring</b>, una biblioteca libre de Python, y leerla desde un programa sin escribirla en ningún archivo. Necesitas Python 3.11 o más nuevo. Todo queda en tu computadora y al final lo borras. El comando <code>keyring set</code> te pide la clave sin mostrarla: escribe <code>gestor123</code> y Enter.</p><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac">macOS</button><button type="button" role="tab" data-so="linux">Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>python -m pip install keyring</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m keyring set gestor-olt OLT-NORTE-1</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -c "import keyring; c = keyring.get_password('gestor-olt', 'OLT-NORTE-1'); print('largo', len(c), 'termina en', c[-2:])"</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>cmdkey /list:gestor-olt</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m keyring del gestor-olt OLT-NORTE-1</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac"><div class="cmd-l"><code>python3 -m pip install keyring</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 -m keyring set gestor-olt OLT-NORTE-1</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 -c "import keyring; c = keyring.get_password('gestor-olt', 'OLT-NORTE-1'); print('largo', len(c), 'termina en', c[-2:])"</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>security find-generic-password -s gestor-olt</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 -m keyring del gestor-olt OLT-NORTE-1</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="linux"><div class="cmd-l"><code>python3 -m pip install keyring</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 -m keyring set gestor-olt OLT-NORTE-1</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 -c "import keyring; c = keyring.get_password('gestor-olt', 'OLT-NORTE-1'); print('largo', len(c), 'termina en', c[-2:])"</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 -m keyring del gestor-olt OLT-NORTE-1</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>Después del <code>set</code>, corre la lectura: el programa obtiene la clave sin que aparezca en tu código ni en tu terminal, y solo muestra su largo y sus dos últimos caracteres, que es lo más que debería mostrar un registro.</span></li><li><span>Mira dónde quedó: en Windows, el Administrador de credenciales (<code>cmdkey</code> la lista sin mostrar la clave); en macOS, el llavero (<i>Keychain</i>); en Linux, el servicio de secretos del escritorio (en un servidor sin escritorio, keyring no tiene dónde guardarla y avisa con un error).</span></li><li><span>Si tienes el código del curso (<code>gestor-olt-ejemplo</code>), busca de dónde sale la clave con que se conecta el <i>driver</i>: <code>gestor/drivers/marca_a.py</code> le pasa <code>self.clave</code> a la consola, y esa clave llega del constructor de <code>Driver</code>, en <code>gestor/drivers/base.py</code>, con el valor por omisión <code>gestor123</code>. Piensa cómo cambiarías esa línea para que la pida con <code>keyring.get_password</code> o a una bóveda. Mira también <code>gestor/drivers/consola.py</code>: acepta cualquier clave de equipo (<code>paramiko.AutoAddPolicy()</code>), algo que solo se admite con la OLT simulada, cuya clave cambia en cada arranque; con una OLT real, la clave del equipo se verifica contra una lista conocida.</span></li><li><span>Borra la credencial con el último comando.</span></li></ol><p><b>Qué observar:</b> que el programa usa la clave sin que esté escrita en ningún archivo que puedas subir a un repositorio, y que el almacén del sistema la guarda cifrada con tu sesión de usuario. Un servidor de producción no usa el llavero de una persona sino una bóveda con identidades por programa, arriendos y registro de cada entrega, pero la regla es la misma: el código sabe <b>dónde</b> pedir la clave, nunca <b>cuál</b> es.</p></div></section>
+<section><h2>Roles y permisos: quién ve, quién autoriza, quién cambia planes y quién borra</h2><div class="prose"><p>La segunda capa responde a «¿qué puede hacer quien entra?». La respuesta clásica es el <b>control de acceso basado en roles</b>, <b>RBAC</b> (<i>Role-Based Access Control</i>): los permisos no se le dan a cada persona sino a un <b>rol</b> (<i>role</i>), y cada persona recibe uno o más roles. Cuando Lucía entra a atención, recibe el rol de atención y con él todo lo que necesita; cuando cambia de área, se le cambia el rol y no hay que revisar permiso por permiso.</p><p>La regla que ordena todo es el <b>principio de mínimo privilegio</b> (<i>principle of least privilege</i>): cada rol tiene lo justo para su trabajo y nada más. En un gestor de OLT, los permisos se piensan por lo que puede romper cada acción:</p><div class="tbl"><table><thead><tr><th>Permiso</th><th>Qué permite</th><th>Qué puede romper</th></tr></thead><tbody><tr><td>Ver</td><td>Inventario, estado y alarmas</td><td>Nada en la red; sí puede exponer datos de clientes</td></tr><tr><td>Diagnosticar</td><td>Leer potencias y la tabla de ONT de un puerto en vivo</td><td>Carga sobre la OLT si se abusa (capítulo 14)</td></tr><tr><td>Autorizar ONT</td><td>Dar de alta una ONT descubierta con su orden</td><td>Una ONT ajena dentro de la red</td></tr><tr><td>Cambiar plan</td><td>Aplicar otra plantilla a una ONT</td><td>Servicios mal configurados, a una casa por vez</td></tr><tr><td>Borrar ONT</td><td>Quitar una ONT de la OLT</td><td>Una casa sin servicio, o 64 si se borra un puerto</td></tr><tr><td>Cambiar plantillas</td><td>Editar un plan que usan miles de clientes</td><td>Miles de casas a la vez (capítulo 9)</td></tr><tr><td>Administrar</td><td>Usuarios, roles y conexiones a las OLT</td><td>Todo lo anterior</td></tr></tbody></table></div><p>Con esa tabla, el equipo de Fibra Ejemplo armó cinco perfiles. <b>Atención</b> (Lucía) ve y diagnostica: con eso resuelve casi todas las llamadas. <b>NOC</b> (Daniela y Rodrigo) ve, diagnostica y, en una emergencia, puede borrar o volver a autorizar una ONT. El <b>técnico de campo</b> (Jorge) autoriza la ONT de la casa que está instalando, desde la aplicación de su teléfono. <b>Desarrollo</b> (Tomás) hace de todo en el ambiente de pruebas y en producción solo puede ver. Y la <b>integración con el OSS</b>, que no es una persona sino un sistema, autoriza, cambia planes y borra, pero solo a través de la API y siempre con una orden.</p><p>Tres refinamientos hacen que los roles sirvan de verdad:</p><ul><li><b>El alcance</b> (<i>scope</i>). Un permiso no es «borrar», sino «borrar en estas OLT». Jorge puede autorizar en las OLT de la central donde trabaja hoy; la integración del OSS, en todas.</li><li><b>Las cuentas de servicio</b> (<i>service accounts</i>). Cada sistema que le habla al gestor tiene su propia cuenta, con su propia clave de API, en lugar de compartir la de una persona. Así el registro distingue a Daniela del OSS.</li><li><b>El segundo factor y las aprobaciones.</b> Para entrar a la pantalla, <b>MFA</b> (<i>Multi-Factor Authentication</i>, autenticación de varios factores): la clave y algo más, como un código del teléfono. Y para lo que tiene un radio de daño grande, como cambiar una plantilla de miles de clientes o borrar un puerto entero, el <b>principio de cuatro ojos</b> (<i>four-eyes principle</i>): una persona lo pide y otra lo aprueba.</li></ul><p>En el código, la regla es una sola: <b>el permiso se revisa en el servidor, en cada pedido</b>. Ocultar el botón «Borrar» en la pantalla es comodidad, no seguridad: cualquiera puede llamar a la API directo. En el esqueleto del curso, cada ruta de FastAPI de <code>gestor/api.py</code> debería pasar por una dependencia que lea el usuario del pedido, busque sus roles y responda <code>403 Forbidden</code> (prohibido) si no alcanzan, antes de poner nada en la cola.</p></div><div class="lab" id="15-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Matriz de roles</h3></div><p class="hint">Marca o desmarca los permisos de cada uno de los cinco perfiles, o empieza con un preajuste. Abajo, nueve situaciones reales del día: mira cuáles quedan permitidas y cuáles bloqueadas, cuál es el peor daño que puede hacer una clave robada de cada perfil y qué tareas necesarias dejaste sin dueño.</p><style>
+[id="15-lab-1"] .o15a-tabla{overflow-x:auto}
+[id="15-lab-1"] .o15a-tabla table{border-collapse:collapse;min-width:560px;width:100%;font:500 .84rem var(--f-display)}
+[id="15-lab-1"] .o15a-tabla th,[id="15-lab-1"] .o15a-tabla td{border-bottom:1px solid var(--line);padding:6px 4px;text-align:center}
+[id="15-lab-1"] .o15a-tabla th:first-child,[id="15-lab-1"] .o15a-tabla td:first-child{text-align:left;white-space:nowrap}
+[id="15-lab-1"] .o15a-tabla thead th{font-size:.76rem;color:var(--muted);vertical-align:bottom}
+[id="15-lab-1"] .o15a-tabla td small{display:block;color:var(--muted);font-weight:400}
+[id="15-lab-1"] .o15a-tabla input{width:18px;height:18px;accent-color:var(--accent);cursor:pointer}
+[id="15-lab-1"] .o15a-sits{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+[id="15-lab-1"] .o15a-sits li{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;align-items:start;padding:7px 10px;border-radius:8px;background:var(--paper);font-size:.9rem}
+[id="15-lab-1"] .o15a-sits li b{font:700 .72rem var(--f-display);letter-spacing:.06em;text-transform:uppercase;padding:3px 7px;border-radius:4px;color:var(--card);white-space:nowrap}
+[id="15-lab-1"] .o15a-ok b{background:var(--good)}
+[id="15-lab-1"] .o15a-mal b{background:var(--warm)}
+[id="15-lab-1"] .o15a-mal{outline:1.5px solid var(--warm)}
+[id="15-lab-1"] .o15a-sits li span small{display:block;color:var(--muted)}
+[id="15-lab-1"] .o15a-barras{display:grid;gap:6px}
+[id="15-lab-1"] .o15a-fila{display:grid;grid-template-columns:minmax(90px,140px) 1fr;gap:8px;align-items:center;font:500 .82rem var(--f-display)}
+[id="15-lab-1"] .o15a-pista{height:14px;background:var(--grid);border-radius:7px;overflow:hidden}
+[id="15-lab-1"] .o15a-pista i{display:block;height:100%;background:var(--accent);border-radius:7px;transition:width .25s}
+[id="15-lab-1"] .o15a-pista i.o15a-alto{background:var(--warm)}
+[id="15-lab-1"] .o15a-fila small{grid-column:2;color:var(--muted);font-size:.78rem;margin-top:-3px}
+@media (prefers-reduced-motion: reduce){[id="15-lab-1"] .o15a-pista i{transition:none}}
+</style>
+<div class="btns" role="group" aria-label="Preajustes de permisos">
+  <button type="button" data-o15a-pre="todo" aria-pressed="false">Todos pueden todo</button>
+  <button type="button" data-o15a-pre="minimo" aria-pressed="true">Mínimo privilegio</button>
+  <button type="button" data-o15a-pre="ver" aria-pressed="false">Solo ver</button>
+</div>
+<div class="o15a-tabla"><table id="o15a-t" aria-label="Matriz de permisos por perfil"></table></div>
+<p class="hint">Situaciones del día: en verde, las que salen como deberían; en rojo, una tarea necesaria bloqueada o un abuso permitido.</p>
+<ul class="o15a-sits" id="o15a-s"></ul>
+<p class="hint">Peor daño posible si alguien roba la clave de cada perfil:</p>
+<div class="o15a-barras" id="o15a-b"></div>
+<div class="readout texto" id="o15a-out" aria-live="polite"></div></div></section>
+<section><h2>Auditoría de cada comando: quién pidió qué, qué se envió y qué respondió la OLT</h2><div class="prose"><p>La tercera capa es la memoria. Un <b>registro de auditoría</b> (<i>audit log</i>) es la lista ordenada de todo lo que el gestor hizo y de quién se lo pidió. No es lo mismo que el registro de depuración que miran los desarrolladores: aquel se escribe para encontrar errores y se puede borrar; este se escribe para responder preguntas de personas, a veces meses después, y nadie lo puede cambiar.</p><p>Cada entrada de un buen registro contesta seis preguntas:</p><ol class="steps"><li><span><b>Quién</b>: la persona o la cuenta de servicio, nunca «admin» ni un usuario compartido.</span></li><li><span><b>En nombre de qué</b>: la orden de servicio (<code>OS-…</code>), el ticket o la pantalla desde donde se pidió.</span></li><li><span><b>Qué intención</b>: la acción del gestor, en su idioma («borrar ONT 0/5/6/12»).</span></li><li><span><b>Qué se envió</b>: los comandos exactos que el <i>driver</i> mandó a la OLT, con los secretos tachados.</span></li><li><span><b>Qué respondió</b>: la respuesta de la OLT y el resultado («éxito», «rechazado», «sin respuesta»).</span></li><li><span><b>Desde dónde y cuándo</b>: la dirección IP, la sesión y la hora, con los relojes sincronizados por <b>NTP</b> (<i>Network Time Protocol</i>, protocolo de tiempo de red) y en una sola zona horaria, o en UTC.</span></li></ol><p>Una entrada del registro del gestor de Fibra Ejemplo, en el formato de una línea por evento que usan muchos sistemas, se ve así:</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">{"hora": "2026-11-18T02:59:41Z", "quien": "api:oss", "orden": "OS-81307",</span>
+<span class="ln"> "accion": "borrar", "olt": "OLT-NORTE-1", "posicion": "0/5/6/12",</span>
+<span class="ln"> "comandos": ["config", "ont delete 0/5/6 12"], "respuesta": "success",</span>
+<span class="ln"> "origen": "10.10.3.5", "trabajo": "t-55190", "previo": "9f2c…e1a0"}</span></code></pre><button type="button" class="copiar copiar-todo">Copiar</button></div><p>El último campo es el truco para que nadie pueda cambiar el registro sin que se note. Cada entrada guarda la huella, un <b>hash</b> (resumen criptográfico), de la entrada anterior: si alguien borra o edita una línea del medio, las huellas que siguen dejan de coincidir. Además, el registro se guarda en un lugar donde solo se puede agregar (<i>append-only</i>), fuera del servidor del gestor, y se copia a la plataforma de seguridad del operador.</p><h3>Lo que pasa por fuera del gestor</h3><p>El registro del gestor solo ve lo que pasa por el gestor. Si un técnico entra a la consola de la OLT con su propio usuario, el gestor no se entera; lo descubre después como <b>deriva</b> (<i>drift</i>), en la reconciliación del <a href="11-reconciliacion-y-deriva.html">capítulo 11</a>, sin saber quién fue. Por eso la auditoría se completa en la propia OLT: que cada persona entre con su usuario, que la OLT pregunte a un servidor central de autenticación como <b>TACACS+</b> (<i>Terminal Access Controller Access-Control System Plus</i>, sistema de control de acceso para terminales, de la <a href="https://www.rfc-editor.org/rfc/rfc8907" target="_blank" rel="noopener">RFC 8907</a>, a fondo en <a href="https://aaramirez.github.io/radius-y-aaa/temario.html" target="_blank" rel="noopener">«RADIUS y AAA»</a>), que ese servidor anote cada comando, y que la OLT mande sus eventos por <b>syslog</b> (el diario de eventos de cada equipo). Con los dos registros, el del gestor y el de la OLT, cada cambio tiene dueño.</p><p>Ahora ponlo a prueba con un caso del NOC.</p></div><div class="lab" id="15-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Auditoría: la ONT de las tres de la mañana</h3></div><p class="hint">La ONT de la casa 409 (<code>0/5/6/12</code> de la <code>OLT-NORTE-1</code>) dejó de funcionar a las 3:00. Filtra el registro de la noche por OLT, por posición, por tipo de acción o por hora, y haz clic en la entrada que crees que la apagó. Después activa «solo el registro de la OLT» y mira cuánto se puede averiguar sin el registro del gestor.</p><style>
+[id="15-lab-2"] .o15b-log{display:grid;gap:6px;max-height:520px;overflow-y:auto;padding-right:2px}
+[id="15-lab-2"] .o15b-e{display:grid;grid-template-columns:72px 1fr;gap:2px 10px;text-align:left;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:500 .84rem var(--f-body);cursor:pointer}
+[id="15-lab-2"] .o15b-e:hover{border-color:var(--accent)}
+[id="15-lab-2"] .o15b-e[aria-pressed="true"]{border:2px solid var(--accent);background:var(--accent-soft)}
+[id="15-lab-2"] .o15b-e .o15b-h{font:700 .84rem var(--f-mono);grid-row:span 3}
+[id="15-lab-2"] .o15b-e .o15b-c{font-family:var(--f-mono);font-size:.8rem;overflow-wrap:anywhere}
+[id="15-lab-2"] .o15b-e .o15b-m{color:var(--muted);font-size:.78rem;overflow-wrap:anywhere}
+[id="15-lab-2"] .o15b-esc{border-left:4px solid var(--warm)}
+[id="15-lab-2"] .o15b-ev{border-left:4px solid var(--c-red)}
+[id="15-lab-2"] .o15b-oculto{color:var(--muted);font-style:italic}
+[id="15-lab-2"] .o15b-fil{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;font:500 .86rem var(--f-display)}
+[id="15-lab-2"] .o15b-fil label{display:flex;gap:6px;align-items:center}
+</style>
+<div class="btns" role="group" aria-label="Filtros del registro">
+  <button type="button" data-o15b-f="todo" aria-pressed="true">Toda la noche</button>
+  <button type="button" data-o15b-f="olt" aria-pressed="false">Solo OLT-NORTE-1</button>
+  <button type="button" data-o15b-f="pos" aria-pressed="false">Solo la posición 0/5/6/12</button>
+  <button type="button" data-o15b-f="esc" aria-pressed="false">Solo escrituras</button>
+</div>
+<div class="o15b-fil">
+  <label>Desde las <select id="o15b-desde" aria-label="Hora desde"><option value="0">00:00</option><option value="2">02:00</option><option value="2.5">02:30</option><option value="2.9">02:55</option></select></label>
+  <label><input type="checkbox" id="o15b-solo-olt"> Solo el registro de la OLT (sin el del gestor)</label>
+</div>
+<p class="hint">El registro junta el del gestor con lo que la OLT manda por syslog. Borde rojo: escribe en la OLT. Borde azul: un evento del colector. Haz clic en la entrada que crees que apagó la ONT de la casa 409.</p>
+<div class="o15b-log" id="o15b-log" aria-label="Registro de auditoría de la noche"></div>
+<div class="readout texto" id="o15b-out" aria-live="polite"></div></div><div class="caso"><b>Un caso real</b><p>Un operador FTTH de la región descubrió una mañana que una OLT completa tenía los perfiles de velocidad cambiados. Nadie lo había pedido. El gestor no mostraba nada, porque el cambio no había pasado por él. La OLT sí lo tenía en su registro, pero el usuario que lo había hecho era <code>admin</code>, la cuenta que compartían el área de red, dos contratistas y un script viejo. Tardaron dos días en reconstruir lo que pasó, a fuerza de cruzar horarios de conexión a la VPN. Después de eso, el operador eliminó las cuentas compartidas de todas las OLT, pasó la autenticación de las personas a un servidor central con registro de comandos y dejó al gestor como única cuenta de servicio autorizada a configurar.</p></div></section>
+<section><h2>Llegar a las OLT: redes de gestión, túneles y agentes dentro de la red del operador</h2><div class="prose"><p>Hasta aquí se protegió quién usa el gestor. Falta el camino entre el gestor y las OLT. Una OLT no debería poder recibir conexiones de configuración desde cualquier lugar: solo desde las direcciones del gestor y de unas pocas máquinas autorizadas.</p><p>La base es la <b>red de gestión</b> (<i>management network</i>): una red separada de la de los clientes, por donde viajan solo las conexiones de administración. En Fibra Ejemplo es <code>10.10.0.0/16</code>. Cada OLT tiene su dirección de gestión en esa red, y un <b>cortafuegos</b> (<i>firewall</i>) en la entrada solo deja pasar, hacia esas direcciones, lo que viene de las máquinas del gestor y a los puertos que hacen falta: SSH (22), NETCONF (830), SNMP (161 y, de vuelta, los <i>traps</i> al 162). Ninguna OLT es alcanzable desde Internet ni desde la red de los clientes. (La OLT simulada del curso usa puertos altos como 2201 u 8301 solo para no pedir permisos en tu computadora.)</p><p>Con esa base, hay tres formas de que el gestor llegue a las OLT, según dónde viva:</p><ul><li><b>Directo por la red de gestión.</b> Si el gestor corre en el centro de datos del operador, se conecta a la red de gestión como cualquier otro sistema de administración. Es lo más simple.</li><li><b>Por un túnel.</b> Si el gestor corre en otro sitio, por ejemplo en una nube, se une a la red de gestión con una <b>VPN</b> (<i>Virtual Private Network</i>, red privada virtual), un túnel cifrado entre los dos lugares. Funciona, pero abre una puerta permanente entre la nube y la red de las OLT, y hay que vigilar quién más puede usarla.</li><li><b>Con un agente dentro de la red.</b> Un programa pequeño, el <b>agente</b> (<i>agent</i>), corre en una máquina dentro de la red de gestión del operador. El agente <b>llama hacia afuera</b> al gestor, con una conexión cifrada en la que los dos se identifican con certificados, recibe por ella los trabajos y los ejecuta contra las OLT locales. No hay que abrir ningún puerto de entrada en la red del operador: es la misma idea del equipo que llama primero en TR-069. Así trabajan muchos gestores que se ofrecen como servicio en la nube.</li></ul><p>Para las personas que necesitan entrar a mano a una OLT, el camino recomendado es un <b>bastión</b> (<i>bastion host</i> o <i>jump host</i>): una sola máquina de entrada, con MFA, desde la que se salta a las OLT y que graba cada sesión. Nadie entra a la red de gestión desde su computadora.</p></div><figure class="fig fig-arquitectura" id="15-diagrama-3"><div class="lienzo"><svg viewBox="0 0 960 590" style="min-width:780px" role="img" aria-label="Tres caminos del gestor hasta las OLT. Arriba, gestor en el centro de datos del operador: pasa por el cortafuegos de la red de gestión 10.10.0.0/16 y llega a las OLT de la central Norte por SSH, NETCONF y SNMP. En el medio, gestor en una nube: un túnel VPN cruza Internet y entra a la misma red de gestión. Abajo, gestor en la nube con un agente: el agente vive dentro de la red de gestión y abre hacia afuera una conexión cifrada por la que recibe los trabajos; el cortafuegos no abre ningún puerto hacia adentro. A la derecha, qué se abre en la red del operador y qué pasa si se roba la credencial del camino. Las personas entran por un bastión con MFA y sesión grabada.">
+  <defs>
+    <marker id="o15d3-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="o15d3-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker>
+  </defs>
+  
+  <text x="20" y="22" class="t t-xs t-b k-sis">DONDE VIVE EL GESTOR</text>
+  <text x="330" y="22" class="t t-xs t-b k-oper">RED DE GESTIÓN 10.10.0.0/16 (DEL OPERADOR)</text>
+  <text x="730" y="22" class="t t-xs t-b t-m">QUÉ SE ABRE · SI ROBAN LA LLAVE</text>
+
+  
+  <rect x="10" y="34" width="700" height="150" rx="12" class="d-oper" style="fill-opacity:.35"/>
+  <text x="22" y="56" class="t t-xs t-b t-m">① DIRECTO</text>
+  <rect x="24" y="72" width="200" height="64" rx="10" class="c-apl"/><text x="124" y="98" text-anchor="middle" class="t t-b">Gestor</text><text x="124" y="118" text-anchor="middle" class="t t-s">centro de datos propio</text>
+  <rect x="300" y="60" width="16" height="96" rx="3" class="c-red"/><text x="308" y="174" text-anchor="middle" class="t t-s k-red">cortafuegos</text>
+  <line x1="224" y1="104" x2="298" y2="104" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#o15d3-a)"/>
+  <line x1="316" y1="104" x2="470" y2="104" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#o15d3-a)"/>
+  <text x="326" y="96" class="t t-s">SSH · NETCONF · SNMP</text>
+  <rect x="474" y="72" width="220" height="64" rx="10" class="caja"/><text x="584" y="98" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-1 … 6</text><text x="584" y="118" text-anchor="middle" class="t t-s t-m">central Norte</text>
+  <text x="730" y="82" class="t t-s">Entrada solo desde las</text><text x="730" y="98" class="t t-s">IP del gestor</text><text x="730" y="122" class="t t-s t-m">Robo: la credencial sirve</text><text x="730" y="138" class="t t-s t-m">solo desde esas IP</text>
+
+  
+  <rect x="10" y="196" width="700" height="150" rx="12" class="d-inet" style="fill-opacity:.35"/>
+  <text x="22" y="218" class="t t-xs t-b t-m">② TÚNEL</text>
+  <rect x="24" y="234" width="200" height="64" rx="10" class="c-apl"/><text x="124" y="260" text-anchor="middle" class="t t-b">Gestor</text><text x="124" y="280" text-anchor="middle" class="t t-s">en una nube</text>
+  <rect x="300" y="222" width="16" height="96" rx="3" class="c-red"/>
+  <path d="M224 258 H298" class="ln s-red" style="stroke-width:7;opacity:.35"/>
+  <line x1="224" y1="258" x2="298" y2="258" class="ln s-red" style="stroke-width:2" marker-end="url(#o15d3-r)"/>
+  <text x="230" y="248" class="t t-s k-red">túnel VPN</text>
+  <line x1="316" y1="266" x2="470" y2="266" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#o15d3-a)"/>
+  <text x="330" y="258" class="t t-s">las mismas conexiones</text>
+  <rect x="474" y="234" width="220" height="64" rx="10" class="caja"/><text x="584" y="260" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-1 … 6</text><text x="584" y="280" text-anchor="middle" class="t t-s t-m">central Norte</text>
+  <text x="730" y="244" class="t t-s">Una puerta permanente</text><text x="730" y="260" class="t t-s">entre la nube y la red</text><text x="730" y="284" class="t t-s t-m">Robo: quien tenga el túnel</text><text x="730" y="300" class="t t-s t-m">ve toda la red de gestión</text>
+
+  
+  <rect x="10" y="358" width="700" height="150" rx="12" class="d-inet" style="fill-opacity:.35"/>
+  <text x="22" y="380" class="t t-xs t-b t-m">③ AGENTE</text>
+  <rect x="24" y="396" width="200" height="64" rx="10" class="c-apl"/><text x="124" y="422" text-anchor="middle" class="t t-b">Gestor</text><text x="124" y="442" text-anchor="middle" class="t t-s">en una nube</text>
+  <rect x="300" y="384" width="16" height="96" rx="3" class="c-red"/>
+  <rect x="340" y="396" width="110" height="64" rx="10" class="c-tra"/><text x="395" y="422" text-anchor="middle" class="t t-b">Agente</text><text x="395" y="442" text-anchor="middle" class="t t-s">dentro de la red</text>
+  <line x1="340" y1="414" x2="226" y2="414" class="ln s-red" style="stroke-width:2.4" marker-end="url(#o15d3-r)"/>
+  <text x="232" y="494" class="t t-s k-red">el agente llama hacia afuera (certificados)</text>
+  <line x1="450" y1="428" x2="470" y2="428" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#o15d3-a)"/>
+  <rect x="474" y="396" width="220" height="64" rx="10" class="caja"/><text x="584" y="422" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-1 … 6</text><text x="584" y="442" text-anchor="middle" class="t t-s t-m">central Norte</text>
+  <text x="730" y="406" class="t t-s">Ningún puerto abierto</text><text x="730" y="422" class="t t-s">hacia adentro</text><text x="730" y="446" class="t t-s t-m">Robo: el certificado sirve</text><text x="730" y="462" class="t t-s t-m">para un agente, se revoca</text>
+
+  
+  <rect x="10" y="522" width="940" height="56" rx="12" class="caja"/>
+  <text x="26" y="546" class="t t-b">Las personas, en los tres casos:</text>
+  <text x="26" y="566" class="t t-s">entran por un bastión con MFA que graba la sesión, y desde ahí saltan a la OLT con su propio usuario.</text>
+</svg></div><figcaption><b>Tres caminos hasta las OLT.</b> Tres franjas. Arriba, el gestor en el centro de datos de Fibra Ejemplo: pasa por el cortafuegos de la red de gestión <code>10.10.0.0/16</code> y llega a las OLT de la central Norte por SSH, NETCONF y SNMP. En el medio, el gestor en una nube: un túnel VPN cruza Internet y entra a la misma red de gestión. Abajo, el gestor en la nube con un agente: el agente vive dentro de la red de gestión, abre una conexión cifrada hacia afuera (la flecha sale de la red del operador) y por ella recibe los trabajos; el cortafuegos no tiene ningún puerto abierto hacia adentro. A la derecha de cada franja, qué hay que abrir en la red del operador y qué pasa si se roba la credencial de ese camino. En las tres, las personas entran por el bastión, con MFA y sesión grabada.</figcaption></figure><div class="prose"><p>Cuál conviene depende de dónde viva el gestor y de quién lo opere. Lo que no cambia es que la credencial del camino (la del túnel o el certificado del agente) es otro secreto de la bóveda, con su rotación y su registro, y que el agente solo debería aceptar trabajos para las OLT de su propia red.</p></div></section>
+<section><h2>Multi-cliente: cuando el gestor es un servicio en la nube para muchos operadores</h2><div class="prose"><p>Hasta aquí el gestor era de Fibra Ejemplo y para Fibra Ejemplo. Pero muchos gestores del mercado, SmartOLT entre los ejemplos públicos, se venden como servicio: una sola instalación en la nube atiende a cientos de operadores pequeños, cada uno con sus OLT. Esa forma se llama <b>multi-cliente</b> (<i>multi-tenant</i>), y a cada operador se le dice <b>inquilino</b> (<i>tenant</i>).</p><p>Al lector de este curso le interesa por dos razones: porque puede tocarle evaluar uno de esos servicios, y porque un operador grande a veces termina ofreciendo su gestor a otros, por ejemplo a operadores más chicos que alquilan su red. En los dos casos aparece un riesgo nuevo: que un operador vea, o peor, cambie, los datos o las OLT de otro. Imagina dos inquilinos inventados, «Red Río Claro» y «Cable Montaña», en el mismo gestor que Fibra Ejemplo. Si un agente de atención de Río Claro busca una ONT por número de serie y la consulta no filtra por inquilino, puede ver la potencia, el plan y la dirección de una casa de Las Acacias.</p><p>El error casi nunca es grande ni visible. Es una consulta a la base de datos a la que le falta un <code>WHERE operador_id = …</code>, o una ruta de la API como <code>GET /api/onts/8812</code> que devuelve la ONT 8812 sin comprobar que es del inquilino del usuario. <b>OWASP</b>, el proyecto abierto de seguridad de aplicaciones web, pone esta falla, el <b>control de acceso roto</b> (<i>broken access control</i>), en el primer lugar de su lista de los diez riesgos más comunes.</p><p>Hay tres formas de separar los datos, de más aislada a más compartida:</p><ul><li><b>Una base de datos por inquilino.</b> El aislamiento más fuerte y el más caro de operar: cientos de bases que actualizar y respaldar.</li><li><b>Un esquema por inquilino</b> dentro de la misma base. Un término medio.</li><li><b>Tablas compartidas con una columna de inquilino</b> en cada fila. Lo más barato y lo más común, y lo que más depende de que nadie olvide el filtro.</li></ul></div><figure class="fig fig-comparacion" id="15-diagrama-4"><div class="lienzo"><svg viewBox="0 0 960 560" style="min-width:760px" role="img" aria-label="Comparación de tres formas de separar a los inquilinos de un gestor multi-cliente: una base de datos por inquilino, un esquema por inquilino y tablas compartidas con la columna operador_id. Arriba, cómo quedan las ONT de Fibra Ejemplo, Red Río Claro y Cable Montaña en cada forma. Debajo, cuatro filas: aislamiento (fuerte, medio, depende del código), costo de operar cien inquilinos (alto, medio, bajo), qué pasa si se olvida el filtro en una consulta (nada, nada si la conexión apunta al esquema correcto, aparecen filas de otros) y la defensa que hace falta. En la tercera columna, la seguridad por fila de la base atrapa el filtro olvidado.">
+  
+  <text x="20" y="30" class="t t-xs t-b t-m">FORMA</text>
+  <rect x="190" y="12" width="240" height="30" rx="6" class="c-red"/><text x="310" y="32" text-anchor="middle" class="t t-b">Una base por inquilino</text>
+  <rect x="450" y="12" width="240" height="30" rx="6" class="c-tra"/><text x="570" y="32" text-anchor="middle" class="t t-b">Un esquema por inquilino</text>
+  <rect x="710" y="12" width="240" height="30" rx="6" class="c-apl"/><text x="830" y="32" text-anchor="middle" class="t t-b">Tablas compartidas</text>
+
+  
+  <text x="20" y="100" class="t t-xs t-b t-m">CÓMO SE VE</text>
+  
+  <g>
+    <rect x="200" y="58" width="66" height="92" rx="10" class="caja"/><text x="233" y="100" text-anchor="middle" class="t t-s">Fibra</text><text x="233" y="116" text-anchor="middle" class="t t-s">Ejemplo</text>
+    <rect x="277" y="58" width="66" height="92" rx="10" class="caja"/><text x="310" y="100" text-anchor="middle" class="t t-s">Río</text><text x="310" y="116" text-anchor="middle" class="t t-s">Claro</text>
+    <rect x="354" y="58" width="66" height="92" rx="10" class="caja"/><text x="387" y="100" text-anchor="middle" class="t t-s">Cable</text><text x="387" y="116" text-anchor="middle" class="t t-s">Montaña</text>
+  </g>
+  
+  <g>
+    <rect x="460" y="54" width="220" height="100" rx="12" class="caja"/>
+    <text x="570" y="72" text-anchor="middle" class="t t-s t-m">una base</text>
+    <rect x="470" y="82" width="62" height="60" rx="6" class="c-tra"/><text x="501" y="116" text-anchor="middle" class="t t-s">fibra</text>
+    <rect x="539" y="82" width="62" height="60" rx="6" class="c-tra"/><text x="570" y="116" text-anchor="middle" class="t t-s">rio</text>
+    <rect x="608" y="82" width="62" height="60" rx="6" class="c-tra"/><text x="639" y="116" text-anchor="middle" class="t t-s">montana</text>
+  </g>
+  
+  <g>
+    <rect x="720" y="54" width="220" height="100" rx="8" class="caja"/>
+    <text x="730" y="74" class="t t-s t-b t-mono">operador_id  serie</text>
+    <text x="730" y="94" class="t t-s t-mono">fibra    EJMP0002D214</text>
+    <text x="730" y="112" class="t t-s t-mono k-apl">rio      RCLA00001A07</text>
+    <text x="730" y="130" class="t t-s t-mono">montana  CMON0000B311</text>
+    <text x="730" y="148" class="t t-s t-mono">fibra    EJMP0001A2B3</text>
+  </g>
+
+  
+  <g>
+    <line x1="10" y1="174" x2="950" y2="174" class="ln"/>
+    <text x="20" y="200" class="t t-b">Aislamiento</text>
+    <text x="200" y="200" class="t">Fuerte</text>
+    <text x="460" y="200" class="t">Medio</text>
+    <text x="720" y="200" class="t">Depende del código</text>
+    <line x1="10" y1="222" x2="950" y2="222" class="ln"/>
+    <text x="20" y="248" class="t t-b">Operar 100</text><text x="20" y="266" class="t t-b">inquilinos</text>
+    <text x="200" y="248" class="t">Caro: 100 bases que</text><text x="200" y="266" class="t">actualizar y respaldar</text>
+    <text x="460" y="248" class="t">Medio: una base,</text><text x="460" y="266" class="t">100 esquemas</text>
+    <text x="720" y="248" class="t">Barato: una base,</text><text x="720" y="266" class="t">una tabla por entidad</text>
+    <line x1="10" y1="288" x2="950" y2="288" class="ln"/>
+    <text x="20" y="314" class="t t-b">Si se olvida</text><text x="20" y="332" class="t t-b">el filtro</text>
+    <text x="200" y="314" class="t">No pasa nada: la</text><text x="200" y="332" class="t">conexión solo ve una base</text>
+    <text x="460" y="314" class="t">Nada, si la sesión apunta</text><text x="460" y="332" class="t">al esquema correcto</text>
+    <text x="720" y="314" class="t k-warm t-b">Aparecen filas</text><text x="720" y="332" class="t k-warm t-b">de otros operadores</text>
+    <line x1="10" y1="354" x2="950" y2="354" class="ln"/>
+    <text x="20" y="380" class="t t-b">La defensa</text><text x="20" y="398" class="t t-b">que falta</text>
+    <text x="200" y="380" class="t">Elegir bien la base en</text><text x="200" y="398" class="t">cada conexión</text>
+    <text x="460" y="380" class="t">Fijar el esquema por</text><text x="460" y="398" class="t">sesión, no por consulta</text>
+    <text x="720" y="380" class="t">Seguridad por fila (RLS)</text><text x="720" y="398" class="t">y pertenencia en la API</text>
+    <line x1="10" y1="420" x2="950" y2="420" class="ln"/>
+  </g>
+
+  
+  <rect x="710" y="440" width="240" height="104" rx="10" class="caja" style="stroke:var(--good);stroke-width:2"/>
+  <text x="724" y="462" class="t t-s t-b">Política de la base:</text>
+  <text x="724" y="482" class="t t-s t-mono">USING (operador_id =</text>
+  <text x="724" y="500" class="t t-s t-mono"> current_setting(</text>
+  <text x="724" y="518" class="t t-s t-mono">  'app.operador'))</text>
+  <text x="724" y="536" class="t t-s t-m">atrapa la consulta sin filtro</text>
+  <text x="20" y="470" class="t t-s t-m">En las tres formas, las claves de las OLT de cada inquilino</text>
+  <text x="20" y="488" class="t t-s t-m">viven en su propia ruta de la bóveda, y la batería de pruebas</text>
+  <text x="20" y="506" class="t t-s t-m">intenta leer datos de otro inquilino y espera un rechazo.</text>
+</svg></div><figcaption><b>Tres formas de separar a los inquilinos.</b> Tres columnas: una base de datos por inquilino, un esquema por inquilino y tablas compartidas con la columna <code>operador_id</code>. En cada una, cómo se ven las ONT de Fibra Ejemplo, Red Río Claro y Cable Montaña. Debajo, cuatro filas de comparación: qué tan aislados quedan, cuánto cuesta operar cien inquilinos, qué pasa si un programador olvida el filtro en una consulta y cuál es la defensa que falta en cada caso. En la tercera columna, la seguridad por fila de la base aparece como la red que atrapa el filtro olvidado.</figcaption></figure><div class="prose"><p>Con tablas compartidas, la defensa no puede depender de que cada programador se acuerde del filtro en cada consulta. Se ponen varias redes, una debajo de otra:</p><ol class="steps"><li><span><b>El filtro en una sola capa.</b> Toda lectura de la base pasa por una capa de acceso a datos que agrega el inquilino de la sesión, y nadie escribe consultas sueltas.</span></li><li><span><b>La seguridad por fila en la base.</b> Bases como PostgreSQL ofrecen <b>RLS</b> (<i>Row-Level Security</i>, seguridad a nivel de fila): una política dice que cada sesión solo ve las filas de su <code>operador_id</code>, aunque la consulta lo olvide.</span></li><li><span><b>Comprobar la pertenencia en cada objeto.</b> Antes de devolver la ONT 8812 o de encolar un trabajo sobre ella, la API comprueba que esa ONT es del inquilino del usuario; si no, responde <code>404</code> (no encontrada), para no confirmar siquiera que existe.</span></li><li><span><b>Secretos y trabajadores separados.</b> Las claves de las OLT de cada inquilino viven en su propia ruta de la bóveda (<code>inquilinos/rio-claro/olt/…</code>), y un trabajador que atiende a Río Claro no puede pedir las de Cable Montaña.</span></li><li><span><b>Pruebas que intentan cruzar.</b> La batería de pruebas incluye casos que, con un usuario de un inquilino, piden datos de otro y esperan un rechazo.</span></li></ol></div><div class="lab" id="15-lab-3"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Fuga entre clientes</h3></div><p class="hint">Eres un agente de atención de Red Río Claro en un gestor que atiende a tres operadores. Elige una consulta y quita o pon cada defensa: el filtro de inquilino en la consulta, la seguridad por fila de la base y la comprobación de pertenencia en la API. Mira qué filas aparecen y cuáles son de otro operador.</p><style>
+[id="15-lab-3"] .opciones{grid-template-columns:minmax(0,1fr)}
+[id="15-lab-3"] .o15c-q{font:500 .84rem var(--f-mono);background:var(--paper);border-radius:8px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+[id="15-lab-3"] .o15c-q mark{background:var(--good-soft);color:var(--good);font-weight:700;border-radius:3px;padding:0 2px}
+[id="15-lab-3"] .o15c-q del{color:var(--warm);text-decoration:line-through}
+[id="15-lab-3"] .o15c-def{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px}
+[id="15-lab-3"] .o15c-def label{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);font:500 .86rem var(--f-display);cursor:pointer}
+[id="15-lab-3"] .o15c-def input{width:18px;height:18px;accent-color:var(--good);flex:none;margin-top:1px}
+[id="15-lab-3"] .o15c-def small{display:block;color:var(--muted);font-weight:400}
+[id="15-lab-3"] .o15c-t{overflow-x:auto}
+[id="15-lab-3"] .o15c-t table{border-collapse:collapse;width:100%;min-width:560px;font:500 .82rem var(--f-body)}
+[id="15-lab-3"] .o15c-t th,[id="15-lab-3"] .o15c-t td{padding:6px 6px;border-bottom:1px solid var(--line);text-align:left}
+[id="15-lab-3"] .o15c-t th{font:600 .74rem var(--f-display);color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+[id="15-lab-3"] .o15c-t td.o15c-m{font-family:var(--f-mono)}
+[id="15-lab-3"] .o15c-t tr.o15c-ajena td{background:var(--warm-soft);color:var(--warm);font-weight:600}
+[id="15-lab-3"] .o15c-vacio{padding:10px 12px;border-radius:8px;background:var(--paper);font:500 .88rem var(--f-mono)}
+</style>
+<div class="opciones">
+  <label>Consulta del agente de Red Río Claro
+    <select id="o15c-sel" aria-label="Consulta">
+      <option value="baja">Listar mis ONT con potencia baja (menos de −25 dBm)</option>
+      <option value="serie">Buscar por número de serie: EJMP0001F29E</option>
+      <option value="id">Abrir la ficha de la ONT 8812 por la API</option>
+    </select>
+  </label>
+</div>
+<div class="o15c-def" role="group" aria-label="Defensas">
+  <label><input type="checkbox" id="o15c-f" checked><span>Filtro de inquilino en la consulta<small>la capa de datos agrega operador_id</small></span></label>
+  <label><input type="checkbox" id="o15c-r"><span>Seguridad por fila en la base (RLS)<small>la base solo muestra las filas de la sesión</small></span></label>
+  <label><input type="checkbox" id="o15c-p"><span>Pertenencia en la API<small>antes de abrir un objeto, ¿es de mi operador?</small></span></label>
+</div>
+<pre class="o15c-q" id="o15c-sql" aria-label="Consulta que se ejecuta"></pre>
+<div id="o15c-res"></div>
+<div class="readout texto" id="o15c-out" aria-live="polite"></div>
+<p class="hint">Red Río Claro y Cable Montaña son operadores inventados que comparten el gestor con Fibra Ejemplo. Prueba quitar el filtro de la consulta: es el olvido más común.</p></div><div class="ml"><b>En la práctica</b><p>Si tu operador evalúa un gestor que se ofrece como servicio, estas preguntas separan a un proveedor serio de uno que no pensó en el tema: ¿dónde y cómo se guardan las claves de nuestras OLT, y quién de su equipo puede verlas? ¿Cómo llega el servicio a nuestras OLT: hay que abrirle puertos o usa un agente que llama hacia afuera? ¿Cómo separan nuestros datos de los de otros clientes, y cómo lo prueban? ¿Podemos descargar el registro de auditoría con cada comando enviado a nuestras OLT? ¿Qué pasa con nuestros datos y nuestras claves si dejamos el servicio? Las respuestas valen tanto como el precio por ONT del <a href="01-que-es-un-gestor-de-olt.html">capítulo 1</a>.</p></div></section>
+<section><h2>La seguridad de la OLT misma y la de las aplicaciones en general</h2><div class="prose"><p>Este capítulo cubrió lo que es propio de un gestor de OLT. Dos temas vecinos tienen su propio dueño en la biblioteca y aquí solo se nombran.</p><p><b>La seguridad de la OLT misma</b>: sus usuarios y niveles de privilegio, SSH en lugar de Telnet, listas de acceso a su plano de gestión, el aislamiento entre los clientes de un mismo puerto y la identificación de cada línea están en el capítulo de <a href="https://aaramirez.github.io/olt/10-seguridad-del-acceso.html" target="_blank" rel="noopener">seguridad del acceso de «OLT»</a>. Un gestor bien protegido sirve de poco si la OLT acepta Telnet desde cualquier dirección con la clave de fábrica.</p><p><b>La seguridad de las aplicaciones en general</b>: autenticación y sesiones, inyección de SQL, cifrado, dependencias con fallas conocidas y respuesta a incidentes, están en <a href="https://aaramirez.github.io/seguridad-informatica/temario.html" target="_blank" rel="noopener">«Seguridad informática»</a>. El gestor es una aplicación web con una API y una base de datos, y todo eso le aplica. Y la visión de conjunto de la seguridad en un operador, de la planta física a la regulación, está en el capítulo 32 de <a href="https://aaramirez.github.io/telco/32-seguridad-en-un-telco.html" target="_blank" rel="noopener">Cómo funciona un telco</a>.</p><p>Volvamos al lunes de Irene. El gestor salió a producción tres semanas después de lo previsto, con tres cambios: las claves de las veinte OLT en una bóveda, con una cuenta de lectura y otra de escritura por OLT; cinco roles con MFA y la API revisando permisos en cada pedido; y un registro de auditoría encadenado, guardado fuera del servidor, que la primera semana ya sirvió para responder una pregunta del NOC en dos minutos. Valentina lo resumió en la reunión de cierre: el gestor no se volvió más lento ni más difícil de usar; se volvió más difícil de usar mal.</p><p>La idea con la que termina este capítulo es la del llavero maestro: <b>ninguna credencial a la vista, cada acción con un dueño y un registro, y cada cliente encerrado en sus datos.</b></p></div><div class="quiz"><h3>Pruébate</h3><details><summary>¿Por qué un secreto en un registro de depuración es tan grave como uno en el código?</summary><p>Porque los registros se copian a otros sistemas, se adjuntan a tickets y correos y se guardan por meses; el secreto termina en muchos lugares que nadie controla.</p></details><details><summary>¿Qué ganas al darle al colector una cuenta de solo lectura en cada OLT, distinta de la de los trabajadores?</summary><p>Que si alguien abusa del colector, que habla con todas las OLT todo el día, solo puede mirar: no puede borrar ni cambiar nada.</p></details><details><summary>El botón «Borrar» no aparece en la pantalla de atención. ¿Eso basta para que atención no pueda borrar?</summary><p>No. Cualquiera puede llamar a la API directo; el permiso tiene que revisarse en el servidor, en cada pedido, y responder 403 si no alcanza.</p></details><details><summary>¿Qué seis preguntas responde una entrada de auditoría completa?</summary><p>Quién, en nombre de qué orden o ticket, qué intención, qué comandos se enviaron, qué respondió la OLT, y desde dónde y cuándo.</p></details><details><summary>¿Por qué un agente dentro de la red del operador evita abrir puertos de entrada?</summary><p>Porque es el agente el que llama hacia afuera al gestor y recibe los trabajos por esa conexión; el cortafuegos solo deja salir, como el equipo que llama primero en TR-069.</p></details><details><summary>En un gestor multi-cliente con tablas compartidas, un programador olvidó el filtro de inquilino en una consulta. ¿Qué defensa evita la fuga?</summary><p>La seguridad por fila de la base (RLS), que solo deja ver a cada sesión las filas de su inquilino aunque la consulta no filtre; y la comprobación de pertenencia en la API para los pedidos por identificador.</p></details></div><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es un HSM (módulo de seguridad de hardware) y por qué algunas bóvedas guardan ahí su llave maestra?<small>Pista: busca «Hardware Security Module» y «auto-unseal».</small></li><li>¿Cómo funciona la autenticación mutua con certificados (mTLS) y qué tiene que pasar para que un agente y un gestor confíen uno en el otro?<small>Pista: busca «mutual TLS autoridad certificadora».</small></li><li>¿Qué es un SIEM y qué hace con los registros de auditoría que recibe de muchos sistemas?<small>Pista: busca «Security Information and Event Management correlación».</small></li><li>¿Qué propiedades de una función de hash como SHA-256 hacen que una cadena de huellas delate un registro editado?<small>Pista: busca «resistencia a colisiones» y «hash chain».</small></li><li>¿Qué diferencia hay entre RBAC y el control de acceso basado en atributos (ABAC), y cuándo conviene cada uno?<small>Pista: busca «ABAC NIST SP 800-162».</small></li></ol></div><div class="vids"><span>Para saber más</span><a class="vid" href="https://aaramirez.github.io/olt/10-seguridad-del-acceso.html" target="_blank" rel="noopener">Seguridad del acceso, capítulo 10 de «OLT: la cabecera de la red de fibra» <small>lectura</small></a><a class="vid" href="https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html" target="_blank" rel="noopener">Secrets Management Cheat Sheet (OWASP, inglés) <small>referencia</small></a><a class="vid" href="https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html" target="_blank" rel="noopener">Logging Cheat Sheet (OWASP, inglés) <small>referencia</small></a><a class="vid" href="https://owasp.org/Top10/A01_2021-Broken_Access_Control/" target="_blank" rel="noopener">A01: Broken Access Control, OWASP Top 10 (inglés) <small>referencia</small></a><a class="vid" href="https://www.postgresql.org/docs/current/ddl-rowsecurity.html" target="_blank" rel="noopener">Row Security Policies, documentación de PostgreSQL (inglés) <small>referencia</small></a><a class="vid" href="https://www.rfc-editor.org/rfc/rfc8907" target="_blank" rel="noopener">RFC 8907: The TACACS+ Protocol (inglés) <small>norma</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="15-lab-1"]')||document;
+  const q=s=>raiz.querySelector(s), qa=s=>raiz.querySelectorAll(s);
+  const PERMS=[['ver','Ver'],['diag','Diagnosticar'],['aut','Autorizar ONT'],['plan','Cambiar plan'],['borrar','Borrar ONT'],['plant','Cambiar plantillas'],['admin','Administrar']];
+  const ROLES=[['atencion','Atención','Lucía'],['noc','NOC','Daniela y Rodrigo'],['campo','Técnico de campo','Jorge'],['dev','Desarrollo','Tomás'],['oss','Integración OSS','cuenta de servicio']];
+  const DANO={ver:[1,'ve datos de clientes'],diag:[2,'carga las OLT con lecturas'],aut:[3,'mete una ONT ajena en la red'],plan:[4,'cambia planes, casa por casa'],borrar:[5,'borra ONT: 64 casas por puerto'],plant:[6,'cambia el plan de miles a la vez'],admin:[7,'se da a sí mismo cualquier permiso']};
+  const PRE={
+    minimo:{atencion:['ver','diag'],noc:['ver','diag','aut','borrar'],campo:['ver','aut'],dev:['ver'],oss:['ver','aut','plan','borrar']},
+    todo:Object.fromEntries(ROLES.map(r=>[r[0],PERMS.map(p=>p[0])])),
+    ver:Object.fromEntries(ROLES.map(r=>[r[0],['ver']]))
+  };
+  const SIT=[
+    ['atencion','diag',true,'Lucía mira la potencia de una clienta que llama sin servicio'],
+    ['campo','aut',true,'Jorge autoriza la ONT de la casa que está instalando'],
+    ['oss','plan',true,'El OSS aplica el cambio de plan de Elena (OS-80455)'],
+    ['oss','borrar',true,'El OSS da de baja la ONT de Carmen (OS-91802)'],
+    ['noc','aut',true,'Daniela vuelve a autorizar a las 3 a. m. una ONT borrada por error'],
+    ['dev','borrar',false,'Tomás corre por error un script de pruebas contra producción que borra ONT'],
+    ['atencion','borrar',false,'Con la clave robada de un agente de atención, alguien intenta borrar el puerto 0/5/3'],
+    ['noc','plant',false,'Alguien del turno cambia la plantilla hogar-500 «para probar», sin aprobación'],
+    ['atencion','admin',false,'Desde una cuenta de atención, alguien intenta crearse un usuario administrador']
+  ];
+  let m={};
+  function aplicar(n){m={};ROLES.forEach(r=>{m[r[0]]=new Set(PRE[n][r[0]]);});
+    qa('[data-o15a-pre]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.o15aPre===n?'true':'false'));}
+  function tabla(){
+    let h='<thead><tr><th>Perfil</th>'+PERMS.map(p=>'<th scope="col">'+p[1]+'</th>').join('')+'</tr></thead><tbody>';
+    ROLES.forEach(r=>{h+='<tr><td>'+r[1]+'<small>'+r[2]+'</small></td>'+PERMS.map(p=>'<td><input type="checkbox" data-r="'+r[0]+'" data-p="'+p[0]+'" aria-label="'+r[1]+': '+p[1]+'"'+(m[r[0]].has(p[0])?' checked':'')+'></td>').join('')+'</tr>';});
+    q('#o15a-t').innerHTML=h+'</tbody>';
+  }
+  function calc(){
+    let bien=0,sinDueno=[],abusos=[],hs='';
+    SIT.forEach(s=>{const puede=m[s[0]].has(s[1]),ok=puede===s[2];if(ok)bien++;else if(s[2])sinDueno.push(s[3]);else abusos.push(s[3]);
+      const est=puede?'permitido':'bloqueado';
+      hs+='<li class="'+(ok?'o15a-ok':'o15a-mal')+'"><b>'+est+'</b><span>'+s[3]+'<small>'+(ok?(s[2]?'Necesario para el trabajo: bien que se pueda.':'Bien bloqueado.'):(s[2]?'Tarea necesaria sin permiso: el trabajo se frena o alguien pide una clave prestada.':'Abuso permitido: este perfil tiene más de lo que necesita.'))+'</small></span></li>';});
+    q('#o15a-s').innerHTML=hs;
+    let hb='',maxR=0,maxN='';
+    ROLES.forEach(r=>{let peor=0,txt='no puede hacer nada';m[r[0]].forEach(p=>{if(DANO[p][0]>peor){peor=DANO[p][0];txt=DANO[p][1];}});
+      if(peor>maxR){maxR=peor;maxN=r[1];}
+      hb+='<div class="o15a-fila"><span>'+r[1]+'</span><div class="o15a-pista"><i class="'+(peor>=5?'o15a-alto':'')+'" style="width:'+(peor/7*100)+'%"></i></div><small>'+txt+'</small></div>';});
+    q('#o15a-b').innerHTML=hb;
+    const nPerm=ROLES.reduce((a,r)=>a+m[r[0]].size,0);
+    q('#o15a-out').innerHTML='<span class="'+(bien===SIT.length?'ok':'warn')+'">'+bien+' de '+SIT.length+' situaciones salen como deberían</span>'+
+      '<span>Permisos repartidos: '+nPerm+' de '+(ROLES.length*PERMS.length)+'.</span>'+
+      (sinDueno.length?'<span class="warn">Tareas bloqueadas que alguien necesita: '+sinDueno.length+'.</span>':'<span>Ninguna tarea necesaria queda sin permiso.</span>')+
+      (abusos.length?'<span class="warn">Abusos permitidos: '+abusos.length+'. El perfil más peligroso es '+maxN+'.</span>':'<span>Ningún abuso de la lista pasa. Cambiar plantillas y administrar quedan fuera de los cinco perfiles: van por un rol aparte, con aprobación de una segunda persona.</span>');
+  }
+  q('#o15a-t').addEventListener('change',e=>{const c=e.target;if(!c.dataset||!c.dataset.r)return;
+    if(c.checked)m[c.dataset.r].add(c.dataset.p);else m[c.dataset.r].delete(c.dataset.p);
+    qa('[data-o15a-pre]').forEach(b=>b.setAttribute('aria-pressed','false'));calc();});
+  qa('[data-o15a-pre]').forEach(b=>b.addEventListener('click',()=>{aplicar(b.dataset.o15aPre);tabla();calc();}));
+  aplicar('minimo');tabla();calc();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="15-lab-2"]')||document;
+  const q=s=>raiz.querySelector(s), qa=s=>raiz.querySelectorAll(s);
+  // t: hora en horas decimales; g: datos que solo tiene el gestor; o: lo que anota la OLT
+  const E=[
+    {id:1,h:'00:12:03',t:0.2,quien:'svc-colector',orden:'—',acc:'leer potencias',olt:'OLT-NORTE-1',pos:'0/5/6',cmd:'display ont optical-info 0/5/6 all',res:'ok',org:'10.10.1.20',ou:'gestor-lectura',oip:'10.10.1.20',tipo:'lee',
+      r:'El colector lee las potencias de todo el puerto cada quince minutos. Es lectura: no puede apagar nada.'},
+    {id:2,h:'00:40:17',t:0.67,quien:'daniela',orden:'turno de noche',acc:'ver puerto',olt:'OLT-NORTE-1',pos:'0/5/6',cmd:'display ont info 0/5/6',res:'ok',org:'10.10.8.14 (bastión)',ou:'gestor-lectura',oip:'10.10.1.21',tipo:'lee',
+      r:'Daniela revisa el puerto desde la pantalla del gestor. Solo lectura.'},
+    {id:3,h:'01:15:44',t:1.26,quien:'api:oss',orden:'OS-81288',acc:'alta',olt:'OLT-NORTE-1',pos:'0/5/2/9',cmd:'ont add 0/5/2 9 sn EJMP0003A0B7 profile hogar-200',res:'success',org:'10.10.3.5 (OSS)',ou:'gestor-escritura',oip:'10.10.1.21',tipo:'esc',
+      r:'Una alta en otro puerto (0/5/2). Escribe en la OLT, pero no toca el puerto 6.'},
+    {id:4,h:'01:58:09',t:1.97,quien:'tomas',orden:'pruebas del driver',acc:'leer configuración',olt:'OLT-NORTE-3',pos:'—',cmd:'show running-config',res:'ok',org:'10.10.9.31',ou:'gestor-lectura',oip:'10.10.1.21',tipo:'lee',
+      r:'Tomás lee la configuración de otra OLT, de la marca B. No tiene nada que ver con la OLT-NORTE-1.'},
+    {id:5,h:'02:12:30',t:2.21,quien:'svc-reconciliador',orden:'—',acc:'reconciliar (solo reporte)',olt:'OLT-NORTE-1',pos:'—',cmd:'display current-configuration',res:'ok',org:'10.10.1.22',ou:'gestor-lectura',oip:'10.10.1.22',tipo:'lee',
+      r:'La reconciliación nocturna lee la configuración completa y arma el reporte de deriva. En modo «solo reporte» no corrige nada.'},
+    {id:6,h:'02:31:02',t:2.52,quien:'api:oss',orden:'OS-81301',acc:'cambio de plan',olt:'OLT-NORTE-1',pos:'0/5/6/15',cmd:'ont modify 0/5/6 15 profile hogar-500',res:'success',org:'10.10.3.5 (OSS)',ou:'gestor-escritura',oip:'10.10.1.21',tipo:'esc',
+      r:'Un cambio de plan en el mismo puerto, pero en la ONT 15, y una hora antes. La ONT 12 siguió en línea después de esto.'},
+    {id:7,h:'02:44:51',t:2.75,quien:'rodrigo',orden:'ticket de una vecina',acc:'diagnosticar',olt:'OLT-NORTE-1',pos:'0/5/6/12',cmd:'display ont optical-info 0/5/6 12',res:'−22,1 dBm',org:'10.10.8.14 (bastión)',ou:'gestor-lectura',oip:'10.10.1.21',tipo:'lee',
+      r:'Rodrigo miró justo esta ONT, pero solo leyó su potencia (−22,1 dBm, normal). Tocarla para leer no la apaga.'},
+    {id:8,h:'02:58:15',t:2.97,quien:'admin (syslog de la OLT)',orden:'—',acc:'sesión directa por SSH',olt:'OLT-NORTE-1',pos:'0/5/6',cmd:'display ont info 0/5/6',res:'ok',org:'10.10.200.45 (VPN)',ou:'admin',oip:'10.10.200.45',tipo:'lee',soloOlt:true,
+      r:'Sospechosa: una sesión directa a la OLT con la cuenta compartida «admin», desde la VPN y a esta hora. Pero solo ejecutó un «display». No fue la causa, aunque hay que averiguar quién usa esa cuenta.'},
+    {id:9,h:'02:59:41',t:2.99,quien:'api:oss',orden:'OS-81307 (baja de la casa 395)',acc:'borrar',olt:'OLT-NORTE-1',pos:'0/5/6/12',cmd:'ont delete 0/5/6 12',res:'success',org:'10.10.3.5 (OSS)',ou:'gestor-escritura',oip:'10.10.1.21',tipo:'esc',culpa:true,
+      r:'¡Esta es! La orden OS-81307 era la baja de la casa 395, cuya ONT es la 0/5/6/21, pero el OSS mandó la posición 12. El gestor cumplió lo que le pidieron. Quién: la cuenta de servicio del OSS; qué: «ont delete 0/5/6 12»; desde dónde: 10.10.3.5, a través del trabajador 10.10.1.21. La corrección va en el OSS (validar que la serie de la orden coincida con la de la posición) y en el gestor (rechazar una baja cuando la serie de la ONT no es la de la orden).',
+      rOlt:'Es esta, pero con el registro de la OLT solo sabes que la cuenta «gestor-escritura» la borró desde 10.10.1.21, la máquina del trabajador. No sabes quién lo pidió, ni por qué orden, ni que la baja era para otra casa. Sin el registro del gestor, la investigación sigue en el aire.'},
+    {id:10,h:'03:00:02',t:3.0,quien:'svc-colector',orden:'—',acc:'alarma',olt:'OLT-NORTE-1',pos:'0/5/6/12',cmd:'ONT fuera de línea (desconocida en la OLT)',res:'—',org:'10.10.1.20',tipo:'ev',soloGestor:true,
+      r:'Es el efecto, no la causa: el colector nota que la ONT ya no existe en la OLT y levanta la alarma. Busca lo que pasó justo antes.'},
+    {id:11,h:'03:20:44',t:3.35,quien:'daniela',orden:'alarma de la casa 409',acc:'ver ONT',olt:'OLT-NORTE-1',pos:'0/5/6/12',cmd:'display ont info 0/5/6 12',res:'la ONT no existe',org:'10.10.8.14 (bastión)',ou:'gestor-lectura',oip:'10.10.1.21',tipo:'lee',
+      r:'Daniela confirma que la ONT ya no está en la OLT. Es parte de la investigación, no la causa.'},
+    {id:12,h:'03:41:10',t:3.68,quien:'daniela',orden:'alarma de la casa 409',acc:'autorizar',olt:'OLT-NORTE-1',pos:'0/5/6/12',cmd:'ont add 0/5/6 12 sn EJMP0001F29E profile hogar-500',res:'success',org:'10.10.8.14 (bastión)',ou:'gestor-escritura',oip:'10.10.1.21',tipo:'esc',
+      r:'Esta es la solución: Daniela vuelve a autorizar la ONT de la casa 409 con su serie y su plan. A las 3:42 la casa vuelve a navegar.'}
+  ];
+  let filtro='todo', elegido=null;
+  function visible(e,soloOlt,desde){
+    if(soloOlt&&e.soloGestor)return false;
+    if(e.t<desde)return false;
+    if(filtro==='olt'&&e.olt!=='OLT-NORTE-1')return false;
+    if(filtro==='pos'&&e.pos!=='0/5/6/12')return false;
+    if(filtro==='esc'&&e.tipo!=='esc')return false;
+    return true;
+  }
+  function pintar(){
+    const soloOlt=q('#o15b-solo-olt').checked, desde=+q('#o15b-desde').value;
+    let h='',n=0;
+    E.forEach(e=>{
+      if(!visible(e,soloOlt,desde))return; n++;
+      const cls='o15b-e'+(e.tipo==='esc'?' o15b-esc':e.tipo==='ev'?' o15b-ev':'');
+      let l2,l3;
+      if(soloOlt){
+        l2='<span class="o15b-c">'+e.cmd+'</span>';
+        l3='<span class="o15b-m">usuario en la OLT: '+e.ou+' · desde '+e.oip+' · '+e.olt+' · <span class="o15b-oculto">quién lo pidió y por qué orden: no consta</span></span>';
+      }else{
+        l2='<span><b>'+e.quien+'</b> · '+e.acc+' · '+e.olt+(e.pos!=='—'?' '+e.pos:'')+'</span>';
+        l3='<span class="o15b-c">'+e.cmd+' → '+e.res+'</span><span class="o15b-m">en nombre de: '+e.orden+' · origen: '+e.org+'</span>';
+      }
+      h+='<button type="button" class="'+cls+'" data-id="'+e.id+'" aria-pressed="'+(elegido===e.id)+'"><span class="o15b-h">'+e.h+'</span>'+l2+l3+'</button>';
+    });
+    q('#o15b-log').innerHTML=h||'<p class="hint">Ninguna entrada con estos filtros.</p>';
+    leer(n,soloOlt);
+  }
+  function leer(n,soloOlt){
+    const e=E.find(x=>x.id===elegido);
+    let s='<span>Entradas a la vista: '+n+' de '+E.length+(soloOlt?' (solo lo que guarda la OLT)':'')+'.</span>';
+    if(!e)s+='<span>Elige la entrada que crees que apagó la ONT 0/5/6/12. La alarma sonó a las 03:00:02.</span>';
+    else s+='<span class="'+(e.culpa?(soloOlt?'warn':'ok'):'big')+'">'+(e.culpa?(soloOlt?'La entrada correcta, con la mitad de la historia':'Encontraste la causa'):'Todavía no')+'</span><span>'+(soloOlt&&e.rOlt?e.rOlt:e.r)+'</span>';
+    q('#o15b-out').innerHTML=s;
+  }
+  q('#o15b-log').addEventListener('click',ev=>{const b=ev.target.closest('[data-id]');if(!b)return;elegido=+b.dataset.id;pintar();});
+  qa('[data-o15b-f]').forEach(b=>b.addEventListener('click',()=>{filtro=b.dataset.o15bF;qa('[data-o15b-f]').forEach(x=>x.setAttribute('aria-pressed',x===b?'true':'false'));pintar();}));
+  q('#o15b-desde').addEventListener('change',pintar);
+  q('#o15b-solo-olt').addEventListener('change',pintar);
+  pintar();
+})();
+</script>
+<script>
+(function(){
+  const raiz=document.querySelector('[id="15-lab-3"]')||document;
+  const q=s=>raiz.querySelector(s);
+  const YO='rio';
+  const NOM={fibra:'Fibra Ejemplo',rio:'Red Río Claro',montana:'Cable Montaña'};
+  const ONT=[
+    {id:5012,op:'fibra',olt:'OLT-NORTE-1',pos:'0/5/6/12',serie:'EJMP0001F29E',pot:-22.1,dir:'Las Acacias, casa 409'},
+    {id:5013,op:'fibra',olt:'OLT-NORTE-1',pos:'0/5/7/25',serie:'EJMP0003A0D2',pot:-26.4,dir:'Las Acacias, casa 451'},
+    {id:5014,op:'fibra',olt:'OLT-NORTE-1',pos:'0/5/1/8',serie:'EJMP0003A0E9',pot:-25.8,dir:'Las Acacias, casa 72'},
+    {id:7001,op:'rio',olt:'RC-OLT-1',pos:'1/1/2:4',serie:'RCLA00001A07',pot:-26.9,dir:'El Molino, lote 18'},
+    {id:7002,op:'rio',olt:'RC-OLT-1',pos:'1/1/2:9',serie:'RCLA00001A11',pot:-21.0,dir:'El Molino, lote 33'},
+    {id:7003,op:'rio',olt:'RC-OLT-2',pos:'1/2/1:3',serie:'RCLA00001B02',pot:-25.5,dir:'Las Lomas, casa 7'},
+    {id:8811,op:'montana',olt:'CM-OLT-1',pos:'0/1/4/2',serie:'CMON0000B311',pot:-27.3,dir:'Monte Verde, casa 120'},
+    {id:8812,op:'montana',olt:'CM-OLT-1',pos:'0/1/4/7',serie:'CMON0000B318',pot:-23.4,dir:'Monte Verde, casa 141'},
+    {id:8813,op:'montana',olt:'CM-OLT-1',pos:'0/1/5/1',serie:'CMON0000B402',pot:-25.2,dir:'Monte Verde, casa 166'}
+  ];
+  const dbm=v=>v.toLocaleString('es',{minimumFractionDigits:1})+' dBm';
+  function pintar(){
+    const c=q('#o15c-sel').value, F=q('#o15c-f').checked, R=q('#o15c-r').checked, P=q('#o15c-p').checked;
+    const nota=F?'':'  -- filtro olvidado';
+    const filtro=F?"\n  <mark>AND operador_id = 'rio'</mark>":"\n  <del>AND operador_id = 'rio'</del>";
+    let sql, cond, api=false;
+    if(c==='baja'){sql='SELECT id, olt, posicion, serie, potencia, direccion\n  FROM ont\n WHERE potencia &lt; -25'+filtro+';'+nota;cond=o=>o.pot<-25;}
+    else if(c==='serie'){sql="SELECT id, olt, posicion, serie, potencia, direccion\n  FROM ont\n WHERE serie = 'EJMP0001F29E'"+filtro+';'+nota;cond=o=>o.serie==='EJMP0001F29E';}
+    else{api=true;sql='GET /api/onts/8812\n'+(P?'<mark>→ ¿la ONT 8812 es de Red Río Claro? si no: 404</mark>\n':'<del>→ comprobación de pertenencia</del>  -- no está\n')+'SELECT * FROM ont\n WHERE id = 8812'+filtro+';'+nota;cond=o=>o.id===8812;}
+    if(R)sql+="\n<mark>-- RLS activa: la base agrega operador_id = current_setting('app.operador')</mark>";
+    q('#o15c-sql').innerHTML=sql;
+    let filas=[],paro='';
+    if(api&&P){paro='la comprobación de pertenencia en la API';}
+    else{
+      filas=ONT.filter(cond);
+      if(F){filas=filas.filter(o=>o.op===YO);}
+      if(R){const antes=filas.length;filas=filas.filter(o=>o.op===YO);if(!F&&antes>filas.length)paro='la seguridad por fila de la base';}
+      if(F&&!paro&&ONT.filter(cond).some(o=>o.op!==YO))paro='el filtro de la consulta';
+    }
+    const ajenas=filas.filter(o=>o.op!==YO), propias=filas.length-ajenas.length;
+    if(api&&(P||filas.length===0)){q('#o15c-res').innerHTML='<div class="o15c-vacio">404 Not Found · {"detalle": "ONT no encontrada"}</div>';}
+    else if(!filas.length){q('#o15c-res').innerHTML='<div class="o15c-vacio">0 filas</div>';}
+    else{
+      let h='<div class="o15c-t"><table aria-label="Resultado de la consulta"><thead><tr><th>Operador</th><th>OLT</th><th>Posición</th><th>Serie</th><th>Potencia</th><th>Dirección</th></tr></thead><tbody>';
+      filas.forEach(o=>{h+='<tr class="'+(o.op!==YO?'o15c-ajena':'')+'"><td>'+NOM[o.op]+'</td><td class="o15c-m">'+o.olt+'</td><td class="o15c-m">'+o.pos+'</td><td class="o15c-m">'+o.serie+'</td><td class="o15c-m">'+dbm(o.pot)+'</td><td>'+o.dir+'</td></tr>';});
+      q('#o15c-res').innerHTML=h+'</tbody></table></div>';
+    }
+    let s;
+    if(ajenas.length){
+      const ops=[...new Set(ajenas.map(o=>NOM[o.op]))].join(' y ');
+      s='<span class="warn">Fuga: '+ajenas.length+' fila'+(ajenas.length>1?'s':'')+' de '+ops+'</span><span>El agente de Red Río Claro ve la serie, la potencia y la dirección de clientes de otro operador. Con permisos de escritura, podría también encolar un trabajo sobre esas ONT. Ninguna defensa activa lo detuvo.</span>';
+    }else if(paro){
+      s='<span class="ok">Sin fuga: '+propias+' fila'+(propias===1?'':'s')+' propia'+(propias===1?'':'s')+'</span><span>Lo detuvo '+paro+'.'+((F?1:0)+(R?1:0)+(api&&P?1:0)>1?' Hay más de una defensa activa: si una falla, la otra sigue en pie.':' Es la única defensa activa: si alguien la olvida en la próxima consulta, la fuga vuelve.')+'</span>';
+    }else{
+      s='<span class="ok">'+propias+' fila'+(propias===1?'':'s')+' propia'+(propias===1?'':'s')+'</span><span>Esta consulta no encontró datos de otros operadores, pero eso fue suerte del dato, no una defensa.</span>';
+    }
+    if(api&&P)s+='<span>La API contesta 404 y no 403: así ni siquiera confirma que la ONT 8812 existe.</span>';
+    if(!api&&P&&!F&&!R)s+='<span>La comprobación de pertenencia protege la ficha de un objeto por su número; un listado o una búsqueda no pasan por ella.</span>';
+    q('#o15c-out').innerHTML=s;
+  }
+  ['#o15c-sel','#o15c-f','#o15c-r','#o15c-p'].forEach(id=>q(id).addEventListener('change',pintar));
+  pintar();
+})();
+</script>
+</body>
+</html>

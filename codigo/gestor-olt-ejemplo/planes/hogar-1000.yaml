@@ -1,0 +1,14 @@
+# Plan «Hogar 1000» (lo usa, por ejemplo, el Colegio Los Álamos en 0/5/7).
+nombre: hogar-1000
+version: 1
+comercial: "Hogar 1000"
+bajada_mbps: 1000
+subida_mbps: 500
+servicios:
+  - tipo: internet
+    vlan: 100
+marcas:
+  A:
+    perfil: hogar-1000
+  B:
+    perfil: hogar-1000

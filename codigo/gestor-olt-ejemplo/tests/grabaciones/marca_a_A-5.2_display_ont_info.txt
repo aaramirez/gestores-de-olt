@@ -1,0 +1,31 @@
+  ----------------------------------------------------------------------------
+  F/S/P   ONT-ID  SN              Run-state  Profile         Description
+  ----------------------------------------------------------------------------
+  0/5/3   1       EJMP0001A2B3    online     hogar-200       Los Sauces 14
+  0/5/3   2       EJMP00013170    online     hogar-200       Casa 246
+  0/5/3   3       EJMP0001FFA6    online     hogar-200       Casa 205
+  0/5/3   4       EJMP0001507F    online     hogar-500-voz   Casa 216
+  0/5/3   5       EJMP0002D214    online     hogar-500-voz   Casa 214
+  0/5/3   6       EJMP0002E531    online     hogar-500       Casa 231
+  0/5/3   7       EJMP0001CF35    online     hogar-500       Casa 232
+  0/5/3   8       EJMP00015670    online     hogar-500       Casa 197
+  0/5/3   10      EJMP0001ECC3    online     hogar-500-voz   Casa 224
+  0/5/3   11      EJMP00015D2E    online     hogar-200       Casa 204
+  0/5/3   12      EJMP0001C469    online     hogar-200       Casa 236
+  0/5/3   13      EJMP0001FBAF    online     hogar-500       Casa 208
+  0/5/3   14      EJMP00010F70    online     hogar-200       Casa 233
+  0/5/3   15      EJMP00016574    online     hogar-500       Casa 218
+  0/5/3   16      EJMP0001A951    online     hogar-200       Casa 249
+  0/5/3   18      EJMP00010BCB    online     hogar-200       Casa 239
+  0/5/3   19      EJMP0001B06C    online     hogar-500-voz   Casa 195
+  0/5/3   20      EJMP0001F091    online     hogar-500       Casa 202
+  0/5/3   21      EJMP0001147A    offline    hogar-500       Casa 250
+  0/5/3   22      EJMP0001DCC7    online     hogar-200       Casa 251
+  0/5/3   23      EJMP0001A207    online     hogar-200       Casa 244
+  0/5/3   24      EJMP00012044    online     hogar-500       Casa 196
+  0/5/3   25      EJMP0001C3C6    online     hogar-500       Casa 247
+  0/5/3   26      EJMP00010B5D    online     hogar-500-voz   Casa 201
+  0/5/3   27      EJMP000193E3    online     hogar-500       Casa 199
+  0/5/3   28      EJMP00019AAB    online     hogar-500       Casa 253
+  ----------------------------------------------------------------------------
+  Total: 26, online: 25

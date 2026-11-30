@@ -1,0 +1,66 @@
+// Modelo YANG del curso «Gestores de OLT». Es propio y simplificado:
+// toma la idea de los modelos de acceso del Broadband Forum (TR-385),
+// pero no es ninguno de ellos. Lo usa la OLT simulada por NETCONF.
+module ejemplo-acceso {
+  yang-version 1.1;
+  namespace "urn:ejemplo:gestores-de-olt:acceso";
+  prefix acc;
+
+  organization "Curso Gestores de OLT (ejemplo)";
+  description "Puertos PON de una OLT y las ONT autorizadas en cada uno.";
+
+  revision 2026-11-01 {
+    description "Primera versión, para el curso.";
+  }
+
+  typedef serie-ont {
+    type string {
+      pattern 'EJMP[0-9A-F]{8}';
+    }
+    description "Número de serie: EJMP más 8 hexadecimales.";
+  }
+
+  container acceso {
+    container puertos-pon {
+      list puerto-pon {
+        key "nombre";
+        leaf nombre {
+          type string { pattern '[0-9]+/[0-9]+/[0-9]+'; }
+          description "marco/ranura/puerto, por ejemplo 0/5/3.";
+        }
+        list ont {
+          key "id";
+          leaf id {
+            type uint8 { range "1..128"; }
+          }
+          leaf serie {
+            type serie-ont;
+            mandatory true;
+          }
+          leaf perfil {
+            type enumeration {
+              enum hogar-200;
+              enum hogar-500;
+              enum hogar-500-voz;
+              enum hogar-1000;
+              enum hogar-1000-voz;
+            }
+            mandatory true;
+          }
+          leaf descripcion {
+            type string { length "0..64"; }
+          }
+          leaf estado {
+            config false;
+            type enumeration { enum en-linea; enum fuera-de-linea; }
+          }
+          leaf rx-dbm {
+            config false;
+            type decimal64 { fraction-digits 2; }
+            units "dBm";
+          }
+        }
+      }
+    }
+  }
+}

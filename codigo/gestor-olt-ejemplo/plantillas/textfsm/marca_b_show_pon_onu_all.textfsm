@@ -1,0 +1,9 @@
+Value INDICE (\d+/\d+/\d+:\d+)
+Value SERIE (EJMP[0-9A-F]{8})
+Value PERFIL (\S+)
+Value FASE (working|los)
+Value NOMBRE (\S*)
+
+# Marca B (B-21.x): OnuIndex  Serial  Profile  Phase  Name   (el nombre usa _ en lugar de espacios)
+Start
+  ^${INDICE}\s+${SERIE}\s+${PERFIL}\s+${FASE}\s*${NOMBRE}\s*$$ -> Record

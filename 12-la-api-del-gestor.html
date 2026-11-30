@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="es">
+<head>
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KX76XF8R');</script>
+<!-- End Google Tag Manager -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>La API del gestor · Gestores de OLT: el software que administra la red de fibra · Gestores de OLT: el software que administra la red de fibra</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Cómo se diseña y se construye el software que administra muchas OLT de varias marcas: la arquitectura, las formas de hablar con cada equipo (consola, SNMP, NETCONF/YANG y APIs), los traductores por marca, el modelo de datos, el autodescubrimiento de ONT, las plantillas de planes, las tareas idempotentes, la reconciliación, la API hacia los demás sistemas, la seguridad, la escala y las pruebas, con Python.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400;1,8..60,600&display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<!-- Google Tag Manager (noscript) -->
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KX76XF8R"
+height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+<!-- End Google Tag Manager (noscript) -->
+<div class="wrap" data-page="la-api-del-gestor">
+<header class="topbar"><a class="brand" href="index.html"><b>Gestores</b> de OLT</a><span class="eyebrow">Curso visual e interactivo · Telco</span><a class="al-sitio" href="https://aaramirez.github.io/">← Todos los cursos</a></header>
+<div class="layout">
+<nav class="toc" id="toc" aria-label="Ruta de aprendizaje"></nav>
+<main>
+<header class="page-head"><span class="num">CAPÍTULO 12 DE 16</span><h1>La API: altas, bajas, cambios de plan y mudanzas</h1><p class="lede">El OSS no quiere saber qué comando entiende la marca B: quiere pedir «da de alta a Carmen» y enterarse cuando esté hecho. Este capítulo diseña la puerta por la que el resto del operador le pide trabajo al gestor: órdenes que tardan, que a veces fallan y que pueden llegar dos veces.</p></header>
+<section><div class="prose"><p>Hasta aquí, el gestor de Fibra Ejemplo recibe trabajo por su línea de comandos: <code>python -m gestor alta --orden OS-77120 …</code>. Sirve para el equipo de Valentina, pero no para el resto del operador. El <b>OSS</b> (<i>Operations Support Systems</i>, sistemas de soporte de la operación), que lleva las órdenes de servicio, necesita pedirle trabajo al gestor sin que nadie escriba un comando. Y lo necesita de una forma que aguante lo que pasa en la vida real: la red entre los dos sistemas se corta, el OSS reintenta, una ONT tarda veinte minutos en aparecer porque el técnico todavía está pelando la fibra.</p><p>Irene, de seguridad, y Tomás se sientan con el equipo del OSS a acordar la puerta. La primera discusión no es técnica: es de idioma. El OSS habla de órdenes, clientes y planes; el gestor, de puertos, series y perfiles. La <b>API</b> (<i>Application Programming Interface</i>, interfaz de programación de aplicaciones), el contrato con que un programa le pide cosas a otro, tiene que hablar el idioma del que pide. Este capítulo cuenta cómo queda ese contrato.</p></div></section>
+<section><h2>Lo general de las APIs está en otro curso</h2><div class="prose"><p>Este capítulo no explica qué es <b>REST</b> (<i>Representational State Transfer</i>, transferencia de estado representacional), el estilo de API más común en la web, ni los métodos de <b>HTTP</b> (<i>Hypertext Transfer Protocol</i>, protocolo de transferencia de hipertexto), ni cómo se documenta una API con OpenAPI. Todo eso está en el curso <a href="https://aaramirez.github.io/backend/temario.html" target="_blank" rel="noopener">Backend y APIs</a>. Aquí se usa lo justo, y en una línea: un recurso es una «cosa» con dirección propia (<code>/ordenes/T-000123</code>), <code>POST</code> crea, <code>GET</code> lee, y cada respuesta trae un <b>código de estado</b> (<i>status code</i>) de tres cifras que dice cómo salió.</p><p>Lo propio de un gestor de OLT es otra cosa: sus órdenes <b>tardan</b>, <b>pueden fallar a la mitad</b> y <b>pueden llegar repetidas</b>. Esas tres propiedades ordenan todo el diseño.</p></div><div class="analogia"><b>Imagínalo así</b><p>Piensa en una tintorería. Llevas un traje, la persona del mostrador lo revisa, te da un <b>ticket</b> con un número y te dice «el jueves». No te quedas parado en el mostrador hasta el jueves: te vas, y con el número puedes llamar a preguntar cómo va, o la tintorería te avisa cuando está listo. Si vuelves al otro día con el mismo traje y el mismo ticket, nadie lo lava dos veces: «este ya lo tenemos». Y si algo sale mal, no te explican la química de la mancha: te dicen «la mancha no salió, ¿lo intentamos con otro método?». La API del gestor funciona igual: recibe, da un número, avisa al terminar, reconoce lo repetido y explica los errores en palabras del cliente.</p></div></section>
+<section><h2>Las operaciones del negocio</h2><div class="prose"><p>La API del gestor no ofrece «manda este comando a la OLT». Ofrece <b>operaciones del negocio</b>, las mismas que el OSS ya conoce, y cada una se traduce por dentro a trabajos en la cola del capítulo 10:</p><div class="tbl"><table><thead><tr><th>Operación</th><th>Qué pide el OSS</th><th>Qué hace el gestor por dentro</th></tr></thead><tbody><tr><td>Alta</td><td>«Activa la ONT <code>EJMP0002D214</code> de la orden <code>OS-77120</code> en <code>0/5/3</code> con <code>hogar-500-voz</code>»</td><td>Espera que la ONT aparezca, elige el número, la autoriza y verifica (capítulo 8)</td></tr><tr><td>Baja</td><td>«Desactiva el servicio de la casa 214»</td><td>Borra la ONT de la OLT y libera su número en el inventario</td></tr><tr><td>Cambio de plan</td><td>«Elena pasa a <code>hogar-500</code> (<code>OS-80455</code>)»</td><td><code>aplicar_plan</code> sobre <code>0/5/3/1</code>: solo el perfil de la OLT (capítulo 9)</td></tr><tr><td>Suspensión</td><td>«Suspende por falta de pago»</td><td>Casi siempre no es del gestor: la hace el BNG por RADIUS (capítulo 13); si el operador la hace en la OLT, desactiva la ONT sin borrarla</td></tr><tr><td>Mudanza</td><td>«Carmen se va a Los Pinos»</td><td>Alta en la OLT nueva y baja en la vieja, en ese orden (al final del capítulo)</td></tr><tr><td>Reemplazo de ONT</td><td>«Cambia la ONT dañada por una nueva»</td><td>Borra la serie vieja y autoriza la nueva en la misma posición, con el mismo plan</td></tr></tbody></table></div><p>Cada operación recibe datos del negocio, no de la red: la orden, la serie, la OLT, el puerto PON y el plan. El número de ONT dentro del puerto, el nombre del perfil en la marca B o el formato de la posición son problema del gestor. Esa es la frontera que hace que el OSS no cambie una línea cuando Fibra Ejemplo compra OLT de una tercera marca.</p></div><figure class="fig fig-arquitectura" id="12-diagrama-1"><div class="lienzo"><svg viewBox="0 0 960 420" style="min-width:740px" role="img" aria-label="Quién le habla a la API del gestor. A la izquierda, en la franja de sistemas del negocio, el BSS, el OSS y el orquestador. En el medio, el gestor con su API, la cola y los drivers. A la derecha, en la franja de la red del operador, las OLT de las marcas A y B. Las flechas de la izquierda llevan órdenes del negocio; las de la derecha, comandos de cada marca. Una flecha punteada vuelve del gestor al OSS con el aviso al terminar. Ningún sistema del negocio habla con una OLT.">
+  <defs>
+    <marker id="g12a-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="fl-muted"/></marker>
+    <marker id="g12a-fl-tra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-tra)"/></marker>
+  </defs>
+  <rect x="10" y="10" width="230" height="370" rx="14" class="d-sis" style="opacity:.35"/>
+  <rect x="720" y="10" width="230" height="370" rx="14" class="d-oper" style="opacity:.35"/>
+  <text x="24" y="34" class="t t-xs t-b k-sis">SISTEMAS DEL NEGOCIO</text>
+  <text x="734" y="34" class="t t-xs t-b k-oper">RED DEL OPERADOR</text>
+
+  <rect x="30" y="60" width="190" height="56" rx="10" class="caja"/><text x="125" y="86" text-anchor="middle" class="t t-b">BSS</text><text x="125" y="104" text-anchor="middle" class="t t-s t-m">clientes y planes</text>
+  <rect x="30" y="160" width="190" height="56" rx="10" class="caja"/><text x="125" y="186" text-anchor="middle" class="t t-b">OSS</text><text x="125" y="204" text-anchor="middle" class="t t-s t-m">órdenes de servicio</text>
+  <rect x="30" y="260" width="190" height="56" rx="10" class="caja"/><text x="125" y="286" text-anchor="middle" class="t t-b">Orquestador</text><text x="125" y="304" text-anchor="middle" class="t t-s t-m">de punta a punta</text>
+
+  <rect x="290" y="50" width="380" height="290" rx="14" class="caja"/>
+  <text x="310" y="76" class="t t-b">Gestor de OLT</text>
+  <rect x="310" y="92" width="160" height="96" rx="8" class="c-apl"/>
+  <text x="390" y="114" text-anchor="middle" class="t t-b">API</text>
+  <text x="390" y="136" text-anchor="middle" class="t t-s t-mono">POST /ordenes</text>
+  <text x="390" y="154" text-anchor="middle" class="t t-s t-mono">GET /ordenes/{id}</text>
+  <text x="390" y="174" text-anchor="middle" class="t t-s">202 + seguimiento</text>
+  <rect x="310" y="214" width="160" height="56" rx="8" class="caja"/>
+  <text x="390" y="238" text-anchor="middle" class="t t-b">Cola</text><text x="390" y="256" text-anchor="middle" class="t t-s t-m">trabajos y reintentos</text>
+  <rect x="500" y="110" width="150" height="56" rx="8" class="c-tra"/><text x="575" y="134" text-anchor="middle" class="t t-b">Driver A</text><text x="575" y="152" text-anchor="middle" class="t t-s">consola</text>
+  <rect x="500" y="214" width="150" height="56" rx="8" class="c-tra"/><text x="575" y="238" text-anchor="middle" class="t t-b">Driver B</text><text x="575" y="256" text-anchor="middle" class="t t-s">consola</text>
+  <path d="M390 188 V210" class="ln" style="stroke-width:1.8" marker-end="url(#g12a-fl)"/>
+  <path d="M470 236 C485 236 485 150 496 142" class="ln" style="stroke-width:1.6" marker-end="url(#g12a-fl)"/>
+  <path d="M470 248 H496" class="ln" style="stroke-width:1.6" marker-end="url(#g12a-fl)"/>
+
+  <rect x="740" y="104" width="190" height="68" rx="10" class="caja"/><text x="835" y="132" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-1</text><text x="835" y="152" text-anchor="middle" class="t t-s t-m">marca A</text>
+  <rect x="740" y="208" width="190" height="68" rx="10" class="caja"/><text x="835" y="236" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-3</text><text x="835" y="256" text-anchor="middle" class="t t-s t-m">marca B</text>
+  <path d="M650 138 H736" class="ln s-tra" style="stroke-width:2" marker-end="url(#g12a-fl-tra)"/>
+  <path d="M650 242 H736" class="ln s-tra" style="stroke-width:2" marker-end="url(#g12a-fl-tra)"/>
+  <text x="693" y="196" text-anchor="middle" class="t t-s k-tra">comandos</text>
+
+  <path d="M220 88 C260 88 270 120 306 126" class="ln" style="stroke-width:1.8" marker-end="url(#g12a-fl)"/>
+  <path d="M220 182 C260 182 270 150 306 148" class="ln" style="stroke-width:2.2" marker-end="url(#g12a-fl)"/>
+  <path d="M220 288 C270 288 280 180 306 166" class="ln" style="stroke-width:1.8" marker-end="url(#g12a-fl)"/>
+  <text x="263" y="72" class="t t-s" text-anchor="middle">órdenes</text>
+  <path d="M310 300 C260 300 250 210 224 204" class="ln ln-d" style="stroke-width:1.8" marker-end="url(#g12a-fl)"/>
+  <text x="330" y="312" class="t t-s t-m">aviso al terminar (webhook)</text>
+
+  <text x="480" y="406" text-anchor="middle" class="t t-s t-m">Ningún sistema del negocio habla con una OLT: pide resultados a la API.</text>
+</svg></div><figcaption><b>Quién le habla a la API del gestor.</b> A la izquierda, sobre la franja de sistemas del negocio, tres clientes de la API: el BSS, el OSS y el orquestador. En el medio, el gestor: su API (<code>POST /ordenes</code>, <code>GET /ordenes/{id}</code>), la cola y los <i>drivers</i>. A la derecha, sobre la franja de la red del operador, las OLT de las marcas A y B. Las flechas de la izquierda llevan órdenes del negocio («alta», «mudanza»); las de la derecha, comandos de cada marca. Una flecha punteada vuelve del gestor al OSS: el aviso al terminar. Abajo, una nota: ningún sistema del negocio habla con una OLT.</figcaption></figure></section>
+<section><h2>Órdenes que tardan: aceptar, dar un número y avisar</h2><div class="prose"><p>Un alta puede tomar segundos, si la ONT ya está conectada, o una hora, si el técnico todavía no llegó. Ninguna API puede dejar al OSS esperando una hora con la conexión abierta. La solución es la del ticket de la tintorería, y HTTP ya la trae: el código <b><code>202 Accepted</code></b> (aceptado), que quiere decir «recibí tu pedido, lo voy a procesar, todavía no terminó».</p><p>El diálogo completo tiene tres momentos:</p><ol class="steps"><li><span><b>Aceptar.</b> El OSS manda <code>POST /ordenes</code> con la orden. El gestor la valida (¿existe la OLT?, ¿existe el plan?, ¿la serie tiene formato válido?), la guarda, la pone en la cola y responde enseguida con <code>202</code>, un <b>número de seguimiento</b> (<code>T-000123</code>) y una cabecera <code>Location</code> con la dirección donde consultarla.</span></li><li><span><b>Consultar.</b> Cuando quiera, el OSS pregunta <code>GET /ordenes/T-000123</code> y recibe el estado: <code>aceptada</code>, <code>en curso</code>, <code>esperando la ONT</code>, <code>completada</code> o <code>fallida</code>.</span></li><li><span><b>Avisar.</b> Al terminar, el gestor no espera a que le pregunten: llama él a una dirección que el OSS registró antes, con un <b>aviso</b> (<i>webhook</i> o <i>callback</i>), un <code>POST</code> con el número de seguimiento, el resultado y los datos que el OSS necesita guardar, como el número de ONT asignado.</span></li></ol></div><figure class="fig fig-flujo" id="12-diagrama-2"><div class="lienzo"><svg viewBox="0 0 980 600" style="min-width:780px" role="img" aria-label="Flujo de una orden de alta que tarda. Participantes: el OSS, la API del gestor, la cola con su trabajador y la OLT-NORTE-1. 1: el OSS manda POST /ordenes con la clave OS-77120-alta. 2: la API valida, guarda y encola. 3: responde 202 con el seguimiento T-000123. 4: el trabajador toma el trabajo. 5: consulta la OLT y la ONT todavía no apareció. 6: el OSS pregunta por T-000123 y recibe esperando la ONT. 7: la red se corta y el OSS repite el POST con la misma clave. 8: la API devuelve la misma respuesta sin encolar nada. 9: la ONT aparece, el trabajador la autoriza y verifica. 10: el gestor avisa al OSS: completada, ONT 5.">
+  <defs>
+    <marker id="g12b-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="fl-muted"/></marker>
+    <marker id="g12b-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="g12b-fl-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-red)"/></marker>
+  </defs>
+  <rect x="20" y="14" width="150" height="52" rx="10" class="d-sis"/><text x="95" y="37" text-anchor="middle" class="t t-b">OSS</text><text x="95" y="55" text-anchor="middle" class="t t-s">pide la orden</text>
+  <rect x="230" y="14" width="160" height="52" rx="10" class="c-apl"/><text x="310" y="37" text-anchor="middle" class="t t-b">API del gestor</text><text x="310" y="55" text-anchor="middle" class="t t-s">api.py</text>
+  <rect x="450" y="14" width="160" height="52" rx="10" class="caja"/><text x="530" y="37" text-anchor="middle" class="t t-b">Cola y trabajador</text><text x="530" y="55" text-anchor="middle" class="t t-s t-m">cola.py</text>
+  <rect x="660" y="14" width="150" height="52" rx="10" class="c-red"/><text x="735" y="37" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-1</text><text x="735" y="55" text-anchor="middle" class="t t-s">puerto 0/5/3</text>
+  <line x1="95" y1="66" x2="95" y2="572" class="vida"/>
+  <line x1="310" y1="66" x2="310" y2="572" class="vida"/>
+  <line x1="530" y1="66" x2="530" y2="572" class="vida"/>
+  <line x1="735" y1="66" x2="735" y2="572" class="vida"/>
+
+  <line x1="95" y1="100" x2="306" y2="100" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g12b-fl-apl)"/>
+  <text x="104" y="92" class="t t-s">① <tspan class="t-mono">POST /ordenes</tspan></text>
+  <text x="104" y="116" class="t t-s t-m">clave: <tspan class="t-mono">OS-77120-alta</tspan></text>
+  <line x1="310" y1="124" x2="526" y2="124" class="ln" style="stroke-width:2" marker-end="url(#g12b-fl)"/>
+  <text x="320" y="118" class="t t-s">② valida, guarda, encola</text>
+  <line x1="310" y1="150" x2="99" y2="150" class="ln s-apl ln-d" style="stroke-width:2" marker-end="url(#g12b-fl-apl)"/>
+  <text x="112" y="168" class="t t-s">③ <tspan class="t-mono t-b">202</tspan> · seguimiento T-000123</text>
+
+  <path d="M530 190 h40 v26 h-36" class="ln" style="stroke-width:1.6" marker-end="url(#g12b-fl)"/>
+  <text x="578" y="206" class="t t-s">④ toma el trabajo</text>
+  <line x1="530" y1="240" x2="731" y2="240" class="ln s-red" style="stroke-width:2" marker-end="url(#g12b-fl-red)"/>
+  <text x="540" y="232" class="t t-s">⑤ ¿está la ONT?</text>
+  <line x1="735" y1="262" x2="534" y2="262" class="ln s-red ln-d" style="stroke-width:2" marker-end="url(#g12b-fl-red)"/>
+  <text x="560" y="280" class="t t-s">todavía no apareció</text>
+
+  <line x1="95" y1="306" x2="306" y2="306" class="ln s-apl" style="stroke-width:2" marker-end="url(#g12b-fl-apl)"/>
+  <text x="104" y="298" class="t t-s">⑥ <tspan class="t-mono">GET /ordenes/T-000123</tspan></text>
+  <line x1="310" y1="328" x2="99" y2="328" class="ln s-apl ln-d" style="stroke-width:2" marker-end="url(#g12b-fl-apl)"/>
+  <text x="112" y="346" class="t t-s">«esperando la ONT»</text>
+
+  <line x1="95" y1="384" x2="306" y2="384" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g12b-fl-apl)"/>
+  <text x="104" y="376" class="t t-s">⑦ el mismo POST, la misma clave</text>
+  <line x1="310" y1="408" x2="99" y2="408" class="ln s-apl ln-d" style="stroke-width:2" marker-end="url(#g12b-fl-apl)"/>
+  <text x="112" y="426" class="t t-s">⑧ <tspan class="t-mono t-b">202</tspan> · T-000123 otra vez, sin encolar</text>
+
+  <line x1="530" y1="456" x2="731" y2="456" class="ln s-red" style="stroke-width:2.4" marker-end="url(#g12b-fl-red)"/>
+  <text x="540" y="448" class="t t-s">⑨ apareció: autoriza y verifica</text>
+  <line x1="735" y1="478" x2="534" y2="478" class="ln s-red ln-d" style="stroke-width:2" marker-end="url(#g12b-fl-red)"/>
+  <text x="560" y="496" class="t t-s">ONT 5, en línea</text>
+  <line x1="530" y1="530" x2="99" y2="530" class="ln ln-d" style="stroke-width:2.2" marker-end="url(#g12b-fl)"/>
+  <text x="112" y="524" class="t t-s">⑩ aviso: «T-000123 completada, ONT 5»</text>
+
+  <g class="t t-xs t-b">
+    <path d="M870 86v84" class="ln s-apl" style="stroke-width:3"/><text x="880" y="122" class="k-apl">ACEPTAR</text><text x="880" y="136" class="t-m">milisegundos</text>
+    <path d="M870 182v320" class="ln s-red" style="stroke-width:3"/><text x="880" y="330" class="k-red">TRABAJAR</text><text x="880" y="344" class="t-m">minutos u horas</text>
+    <path d="M870 512v30" class="ln" style="stroke-width:3"/><text x="880" y="532" class="t-m">AVISAR</text>
+  </g>
+  <text x="440" y="592" text-anchor="middle" class="t t-s t-m">La respuesta llega enseguida; el resultado, en el aviso. El reintento ⑦ no crea otra orden.</text>
+</svg></div><figcaption><b>Una orden de alta que tarda.</b> Cuatro participantes: el OSS, la API del gestor, la cola con su trabajador y la <code>OLT-NORTE-1</code>. ① El OSS manda <code>POST /ordenes</code> con la clave de idempotencia <code>OS-77120-alta</code>. ② La API valida, guarda y encola, y ③ responde <code>202</code> con el seguimiento <code>T-000123</code>. ④ El trabajador toma el trabajo y ⑤ consulta la OLT: la ONT todavía no apareció. ⑥ El OSS pregunta por <code>T-000123</code> y recibe «esperando la ONT». ⑦ La red entre el OSS y el gestor se corta y el OSS repite el <code>POST</code> con la misma clave: ⑧ la API devuelve la misma respuesta, sin encolar nada. ⑨ La ONT aparece, el trabajador la autoriza y verifica. ⑩ El gestor llama al aviso del OSS: «completada, ONT 5». A la derecha, las fases: aceptar (milisegundos), trabajar (minutos) y avisar.</figcaption></figure><div class="prose"><p>El aviso tiene sus propias reglas, porque ahora es el gestor el que llama a otro sistema que puede estar caído: reintenta con espera creciente, como la cola del capítulo 10, y el aviso lleva el número de seguimiento para que el OSS pueda reconocer uno que le llega dos veces. Consultar y avisar no compiten: el aviso es lo rápido y lo normal, y la consulta es la red de seguridad cuando un aviso se pierde.</p></div></section>
+<section><h2>Claves de idempotencia: la misma orden dos veces es una sola alta</h2><div class="prose"><p>El paso ⑦ del diagrama es el que más importa. El OSS mandó la orden, la conexión se cortó y no recibió la respuesta. Exactamente la duda del capítulo 10, ahora entre dos sistemas: ¿el gestor la recibió o no? El OSS no puede saberlo, así que reintenta. Si el gestor tratara cada <code>POST</code> como una orden nueva, Carmen terminaría con dos trabajos de alta en la cola.</p><p>La solución habitual es una <b>clave de idempotencia</b> (<i>idempotency key</i>): un identificador único que el que pide pone en una cabecera, <code>Idempotency-Key</code>, y que repite tal cual en cada reintento de la <b>misma</b> orden. El IETF tiene un borrador de norma que describe esta cabecera, y muchas APIs públicas de pagos la usan desde hace años. Las reglas del gestor son cuatro:</p><ul><li><b>Clave nueva</b>: es una orden nueva. Se guarda la clave junto con una huella del contenido y la respuesta que se dio.</li><li><b>Clave conocida y mismo contenido</b>: es un reintento. Se devuelve <b>la misma respuesta</b> que la primera vez, con el mismo número de seguimiento, y no se encola nada.</li><li><b>Clave conocida y otro contenido</b>: es un error del que pide, que reutilizó una clave para otra cosa. Se rechaza con <code>422</code>, como propone el borrador.</li><li><b>Clave conocida, primera vez todavía procesándose</b>: llegaron dos copias casi a la vez. La segunda recibe <code>409 Conflict</code> y puede reintentar en un momento.</li></ul><p>¿Qué usa el OSS como clave? Lo más natural es algo que ya identifica la orden en su mundo, como el número de orden más la operación: <code>OS-77120-alta</code>. Así, aunque el propio OSS se reinicie y pierda la memoria de lo que mandó, al reintentar genera la misma clave. Las claves se guardan un tiempo, por ejemplo unos días, y después se pueden borrar.</p><p>La clave de idempotencia y la tarea idempotente del capítulo 10 son dos capas de la misma defensa. La clave evita que <b>una orden repetida</b> genere dos trabajos; la tarea idempotente evita que <b>un trabajo repetido</b> deje la OLT distinta. Con las dos, un alta pedida tres veces termina siendo una sola ONT bien configurada.</p></div><div class="lab" id="12-lab-1"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Consola de la API</h3></div><p class="hint">Manda altas, cambios de plan, bajas y mudanzas al gestor simulado. Mira la respuesta <code>202</code> con su número de seguimiento y cómo avanza cada orden hasta el aviso final. Después repite una orden con la misma clave, manda otra con la misma clave y distinto contenido, y una sin clave, y compara las respuestas y la cola.</p><style>
+[id="12-lab-1"] .g12a-fila{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font:500 .86rem var(--f-display)}
+[id="12-lab-1"] .g12a-fila input{font:600 .85rem var(--f-mono);padding:4px 6px;border:1px solid var(--line);border-radius:5px;background:var(--card);color:var(--ink);width:15em;max-width:100%}
+[id="12-lab-1"] .g12a-dos{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}
+[id="12-lab-1"] .g12a-pane{border:1px solid var(--line);border-radius:8px;background:var(--paper);min-width:0}
+[id="12-lab-1"] .g12a-pane h4{margin:0;padding:8px 10px;font:600 .8rem var(--f-display);color:var(--muted);border-bottom:1px solid var(--line)}
+[id="12-lab-1"] .g12a-log{margin:0;padding:8px 10px;font:500 .74rem/1.5 var(--f-mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow-y:auto}
+[id="12-lab-1"] .g12a-log .q{color:var(--accent)}
+[id="12-lab-1"] .g12a-log .ok{color:var(--good)}
+[id="12-lab-1"] .g12a-log .er{color:var(--warm)}
+[id="12-lab-1"] .g12a-log .av{color:var(--c-tra)}
+[id="12-lab-1"] .g12a-ord{display:grid;gap:6px;padding:8px 10px}
+[id="12-lab-1"] .g12a-o{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;font:500 .8rem var(--f-display);border-bottom:1px solid var(--line);padding-bottom:6px}
+[id="12-lab-1"] .g12a-o small{grid-column:1/-1;color:var(--muted)}
+[id="12-lab-1"] .g12a-o .bar{grid-column:1/-1;height:6px;border-radius:3px;background:var(--grid);overflow:hidden}
+[id="12-lab-1"] .g12a-o .bar i{display:block;height:100%;background:var(--accent);transition:width .3s}
+[id="12-lab-1"] .g12a-o .bar i.fin{background:var(--good)}
+@media (prefers-reduced-motion: reduce){[id="12-lab-1"] .g12a-o .bar i{transition:none}}
+</style>
+<div class="g12a-fila">
+  <label>Operación <select id="g12a-op" aria-label="Operación">
+    <option value="alta">Alta · OS-90011 · EJMP0003A0F1</option>
+    <option value="plan">Cambio de plan · OS-80455 · Elena a hogar-500</option>
+    <option value="baja">Baja · OS-90020 · ONT 0/5/3/28</option>
+    <option value="mudanza">Mudanza · OS-88210 · Carmen a OLT-SUR-1</option>
+  </select></label>
+  <label>Idempotency-Key <input id="g12a-key" aria-label="Clave de idempotencia"></label>
+</div>
+<div class="btns">
+  <button type="button" class="primary" id="g12a-env">Enviar</button>
+  <button type="button" id="g12a-rep">Repetir la misma</button>
+  <button type="button" id="g12a-otro">Misma clave, otro contenido</button>
+  <button type="button" id="g12a-sin">Sin clave</button>
+</div>
+<div class="g12a-dos">
+  <div class="g12a-pane"><h4>Lo que va y vuelve por HTTP</h4><pre class="g12a-log" id="g12a-log" aria-live="polite"></pre></div>
+  <div class="g12a-pane"><h4>Órdenes en el gestor</h4><div class="g12a-ord" id="g12a-ord"></div></div>
+</div>
+<div class="readout texto" id="g12a-out"></div>
+<p class="hint">El gestor simulado procesa cada orden en unos segundos; un alta de verdad puede esperar horas a que aparezca la ONT.</p></div><div class="practica"><div class="practica-title"><span class="tag">En la terminal</span><h3>Agrega <code>POST /ordenes</code> al gestor</h3></div><p>Vas a escribir el recurso que acepta un alta, la pone en la cola y devuelve un número de seguimiento, con su clave de idempotencia. Para probarlo sin el resto del proyecto, empieza con un archivo suelto, <code>api_ordenes.py</code>, en una carpeta vacía, que guarda todo en memoria. Después lo comparas con la versión del proyecto <code>gestor-olt-ejemplo</code>, que encola el trabajo de verdad. Necesitas Python 3.11 o más nuevo.</p><div class="code-copia code-lineas"><pre tabindex="0"><code><span class="ln">from hashlib import sha256</span>
+<span class="ln">from itertools import count</span>
+<span class="ln">from fastapi import FastAPI, Header, HTTPException, Response</span>
+<span class="ln">from pydantic import BaseModel</span>
+<span class="ln"></span>
+<span class="ln">app = FastAPI(title="Gestor de OLT de Fibra Ejemplo")</span>
+<span class="ln">numeros = count(123)</span>
+<span class="ln">vistas = {}      # clave -&gt; (huella del contenido, respuesta); en el gestor, una tabla de SQLite</span>
+<span class="ln">ordenes = {}     # seguimiento -&gt; estado</span>
+<span class="ln"></span>
+<span class="ln">class Alta(BaseModel):</span>
+<span class="ln">    orden: str</span>
+<span class="ln">    serie: str</span>
+<span class="ln">    olt: str</span>
+<span class="ln">    puerto: str</span>
+<span class="ln">    plan: str</span>
+<span class="ln"></span>
+<span class="ln">@app.post("/ordenes", status_code=202)</span>
+<span class="ln">def crear_orden(alta: Alta, response: Response, idempotency_key: str = Header()):</span>
+<span class="ln">    huella = sha256(alta.model_dump_json().encode()).hexdigest()</span>
+<span class="ln">    if idempotency_key in vistas:</span>
+<span class="ln">        huella_previa, respuesta = vistas[idempotency_key]</span>
+<span class="ln">        if huella_previa != huella:</span>
+<span class="ln">            raise HTTPException(422, "Esa clave ya se usó con otra orden")</span>
+<span class="ln">        response.headers["Location"] = f"/ordenes/{respuesta['seguimiento']}"</span>
+<span class="ln">        return respuesta</span>
+<span class="ln">    seguimiento = f"T-{next(numeros):06d}"</span>
+<span class="ln">    # en el gestor: cola.encolar(con, "alta", alta.olt, alta.model_dump(), clave=idempotency_key)</span>
+<span class="ln">    ordenes[seguimiento] = "aceptada"</span>
+<span class="ln">    respuesta = {"seguimiento": seguimiento, "estado": "aceptada", "orden": alta.orden}</span>
+<span class="ln">    vistas[idempotency_key] = (huella, respuesta)</span>
+<span class="ln">    response.headers["Location"] = f"/ordenes/{seguimiento}"</span>
+<span class="ln">    return respuesta</span>
+<span class="ln"></span>
+<span class="ln">@app.get("/ordenes/{seguimiento}")</span>
+<span class="ln">def ver_orden(seguimiento: str):</span>
+<span class="ln">    if seguimiento not in ordenes:</span>
+<span class="ln">        raise HTTPException(404, "No hay una orden con ese número")</span>
+<span class="ln">    return {"seguimiento": seguimiento, "estado": ordenes[seguimiento]}</span></code></pre><button type="button" class="ver-todo" aria-expanded="false">Ver las 39 líneas</button><button type="button" class="copiar copiar-todo">Copiar</button></div><p>Instala las bibliotecas y levanta la API en una terminal; en otra, manda la misma alta dos veces con la misma clave y una tercera con la misma clave y otro plan.</p><div class="cmds"><div class="cmd-tabs" role="tablist" aria-label="Sistema operativo"><button type="button" role="tab" data-so="win">Windows</button><button type="button" role="tab" data-so="mac linux">macOS y Linux</button></div><div class="cmd-panel" role="tabpanel" data-so="win"><p class="cmd-nota">Windows (PowerShell)</p><div class="cmd-l"><code>python -m pip install fastapi uvicorn</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python -m uvicorn api_ordenes:app --port 8000</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>$alta = '{"orden":"OS-90011","serie":"EJMP0003A0F1","olt":"OLT-NORTE-1","puerto":"0/5/3","plan":"hogar-500"}'</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/ordenes -Headers @{"Idempotency-Key"="OS-90011-alta"} -ContentType "application/json" -Body $alta</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/ordenes -Headers @{"Idempotency-Key"="OS-90011-alta"} -ContentType "application/json" -Body $alta</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/ordenes -Headers @{"Idempotency-Key"="OS-90011-alta"} -ContentType "application/json" -Body $alta.Replace("hogar-500","hogar-200")</code><button type="button" class="copiar">Copiar</button></div></div><div class="cmd-panel" role="tabpanel" data-so="mac linux"><div class="cmd-l"><code>python3 -m pip install fastapi uvicorn</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>python3 -m uvicorn api_ordenes:app --port 8000</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>curl -i -X POST http://127.0.0.1:8000/ordenes -H "Idempotency-Key: OS-90011-alta" -H "Content-Type: application/json" -d '{"orden":"OS-90011","serie":"EJMP0003A0F1","olt":"OLT-NORTE-1","puerto":"0/5/3","plan":"hogar-500"}'</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>curl -i -X POST http://127.0.0.1:8000/ordenes -H "Idempotency-Key: OS-90011-alta" -H "Content-Type: application/json" -d '{"orden":"OS-90011","serie":"EJMP0003A0F1","olt":"OLT-NORTE-1","puerto":"0/5/3","plan":"hogar-500"}'</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>curl -i -X POST http://127.0.0.1:8000/ordenes -H "Idempotency-Key: OS-90011-alta" -H "Content-Type: application/json" -d '{"orden":"OS-90011","serie":"EJMP0003A0F1","olt":"OLT-NORTE-1","puerto":"0/5/3","plan":"hogar-200"}'</code><button type="button" class="copiar">Copiar</button></div></div></div><ol class="steps"><li><span>Compara las dos primeras respuestas: el número de seguimiento.</span></li><li><span>Mira la tercera: el código y el mensaje.</span></li><li><span>Abre <code>http://127.0.0.1:8000/docs</code> en el navegador: FastAPI arma sola la documentación interactiva de la API a partir del código.</span></li><li><span>Manda un <code>POST</code> sin la cabecera <code>Idempotency-Key</code> y mira qué responde.</span></li><li><span>Detén la API (Ctrl+C) y pasa al proyecto <code>gestor-olt-ejemplo</code>, con su entorno activado y la OLT simulada de la marca A corriendo. Allí, <code>gestor/api.py</code> solo lee (<code>GET /olts</code>, <code>GET /ordenes/{codigo}</code>, <code>GET /trabajos/{id}</code>…); la solución, <code>soluciones/cap12/api.py</code>, le agrega <code>POST /ordenes</code>. Corre la prueba de la solución, que no necesita levantar nada más que la OLT, y después la API completa:</span></li></ol><div class="cmds"><div class="cmd-panel" data-so="win mac linux"><div class="cmd-l"><code>python soluciones/cap12/probar_api.py</code><button type="button" class="copiar">Copiar</button></div><div class="cmd-l"><code>uvicorn soluciones.cap12.api:app --port 8000</code><button type="button" class="copiar">Copiar</button></div></div></div><p>En el proyecto, <code>POST /ordenes</code> recibe <code>{"orden", "tipo" (alta, cambio_plan o baja), "serie", "olt", "puerto", "plan", "descripcion"}</code> y la cabecera <code>Idempotency-Key</code>, y guarda las claves en una tabla de SQLite, en la misma transacción que encola el trabajo. Clave nueva: <code>202</code> con <code>{"seguimiento", "orden", "estado": "en_cola", "consultar": "/trabajos/N"}</code>, donde el seguimiento es el número del trabajo en la cola. Misma clave y mismo contenido: <code>202</code> con el mismo seguimiento y la cabecera <code>Idempotent-Replayed: true</code>, sin encolar nada. El trabajo se consulta en <code>GET /trabajos/{n}</code> y la orden, en <code>GET /ordenes/{codigo}</code>.</p><p><b>Qué observar:</b> las dos primeras respuestas traen el mismo número de seguimiento, <code>T-000123</code>: la segunda no creó una orden nueva. La tercera recibe un <code>422</code>, porque la clave ya se usó con otro contenido. Sin la cabecera, FastAPI responde <code>422</code> sola, porque la declaraste obligatoria. Fíjate en que el diccionario <code>vistas</code> se pierde si reinicias la API: por eso, en el gestor, las claves se guardan en la base de datos, en la misma transacción que encola el trabajo. En <code>probar_api.py</code>, cuenta los trabajos de la cola después de mandar la misma orden dos veces: hay uno solo.</p></div></section>
+<section><h2>Errores que el negocio entiende</h2><div class="prose"><p>Cuando un alta falla, la primera versión del gestor devolvía lo que había dicho la OLT: <code>Failure: The ONT does not exist</code> en la marca A, <code>%Error 4012: onu not found</code> en la marca B. Para el OSS eso no sirve: no sabe qué hacer con un texto que cambia según la marca y el firmware, y no se lo puede mostrar a una agente de atención como Lucía.</p><p>La regla es que <b>la API traduce los errores igual que traduce las órdenes</b>. Cada falla posible tiene un código estable, propio del gestor, y una explicación en palabras del negocio:</p><div class="tbl"><table><thead><tr><th>Código del gestor</th><th>Qué quiere decir</th><th>Qué puede hacer el OSS</th></tr></thead><tbody><tr><td><code>ont-no-aparecio</code></td><td>La ONT no se conectó en el puerto esperado en el plazo de la orden</td><td>Revisar con el técnico; reintentar después</td></tr><tr><td><code>ont-en-otro-puerto</code></td><td>La serie apareció, pero en otro puerto PON</td><td>Corregir el puerto en la orden o mover la fibra</td></tr><tr><td><code>serie-en-otra-olt</code></td><td>La serie ya está autorizada en otra OLT</td><td>Si es una mudanza, usar la operación de mudanza</td></tr><tr><td><code>puerto-lleno</code></td><td>No quedan números de ONT libres en ese puerto</td><td>Factibilidad: otro puerto u otra caja</td></tr><tr><td><code>plan-desconocido</code></td><td>El plan no tiene plantilla en el gestor</td><td>Revisar el catálogo (capítulo 9)</td></tr><tr><td><code>olt-inalcanzable</code></td><td>El gestor no llega a la OLT después de varios intentos</td><td>Nada: el gestor sigue reintentando y avisa</td></tr></tbody></table></div><p>Para el formato, hay una norma que viene bien: los <b>detalles de problema</b> (<i>Problem Details</i>, <a href="https://www.rfc-editor.org/rfc/rfc9457" target="_blank" rel="noopener">RFC 9457</a>), un JSON con campos fijos como <code>type</code>, <code>title</code>, <code>status</code> y <code>detail</code>, al que se le pueden agregar campos propios. Así, cualquier sistema que llame a la API sabe dónde buscar el código y el mensaje, y el texto crudo de la OLT queda guardado en el registro de auditoría del gestor (capítulo 15) para quien tenga que investigar, no en la respuesta al negocio.</p></div><figure class="fig fig-comparacion" id="12-diagrama-4"><div class="lienzo"><svg viewBox="0 0 960 420" style="min-width:740px" role="img" aria-label="El mismo error, dos maneras de contarlo. A la izquierda, el texto de la consola de la marca B, %Error 4012: onu not found, distinto al de la marca A, sin pista de qué hacer. A la derecha, la respuesta de la API con detalles de problema: tipo ont-no-aparecio, título la ONT no apareció en el puerto esperado, la orden OS-77120, la OLT y el puerto, el tiempo esperado y una sugerencia. Abajo, el código y el título van al OSS y a la pantalla de atención; el texto crudo de la OLT, al registro de auditoría.">
+  <defs>
+    <marker id="g12d-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="fl-muted"/></marker>
+  </defs>
+  <rect x="20" y="20" width="400" height="250" rx="12" class="c-apl"/>
+  <text x="38" y="48" class="t t-b">Antes: el texto de la OLT</text>
+  <text x="38" y="66" class="t t-s">lo que devolvía la primera versión</text>
+  <rect x="38" y="84" width="364" height="44" rx="6" class="caja"/>
+  <text x="50" y="111" class="t t-s t-mono">%Error 4012: onu not found</text>
+  <text x="38" y="150" class="t t-s t-m">en la marca A, el mismo caso dice:</text>
+  <rect x="38" y="160" width="364" height="44" rx="6" class="caja"/>
+  <text x="50" y="187" class="t t-s t-mono">Failure: The ONT does not exist</text>
+  <text x="38" y="230" class="t t-s">cambia con cada marca y firmware;</text>
+  <text x="38" y="248" class="t t-s">el OSS no sabe qué hacer con él</text>
+
+  <rect x="460" y="20" width="480" height="250" rx="12" class="c-enl"/>
+  <text x="478" y="48" class="t t-b">Ahora: detalles de problema (RFC 9457)</text>
+  <text x="478" y="80" class="t t-s t-mono">{</text>
+  <text x="494" y="98" class="t t-s t-mono">"type": "…/errores/ont-no-aparecio",</text>
+  <text x="494" y="116" class="t t-s t-mono">"title": "La ONT no apareció en el puerto",</text>
+  <text x="494" y="134" class="t t-s t-mono">"status": 422,</text>
+  <text x="494" y="152" class="t t-s t-mono">"orden": "OS-77120",</text>
+  <text x="494" y="170" class="t t-s t-mono">"olt": "OLT-NORTE-1", "puerto": "0/5/3",</text>
+  <text x="494" y="188" class="t t-s t-mono">"esperado_minutos": 120,</text>
+  <text x="494" y="206" class="t t-s t-mono">"sugerencia": "revisar con el técnico"</text>
+  <text x="478" y="224" class="t t-s t-mono">}</text>
+  <text x="478" y="252" class="t t-s">el mismo código en todas las marcas</text>
+
+  <path d="M220 270 V320" class="ln" style="stroke-width:1.8" marker-end="url(#g12d-fl)"/>
+  <path d="M700 270 V320" class="ln" style="stroke-width:1.8" marker-end="url(#g12d-fl)"/>
+  <rect x="80" y="324" width="280" height="70" rx="10" class="caja"/>
+  <text x="220" y="352" text-anchor="middle" class="t t-b">Registro de auditoría</text>
+  <text x="220" y="372" text-anchor="middle" class="t t-s t-m">el texto crudo, para investigar</text>
+  <rect x="560" y="324" width="280" height="70" rx="10" class="caja"/>
+  <text x="700" y="352" text-anchor="middle" class="t t-b">OSS y atención</text>
+  <text x="700" y="372" text-anchor="middle" class="t t-s t-m">código y título, para decidir</text>
+</svg></div><figcaption><b>El mismo error, dos maneras de contarlo.</b> A la izquierda, lo que devolvía la primera versión: el texto de la consola de la marca B (<code>%Error 4012: onu not found</code>), distinto al de la marca A, sin pista de qué hacer. A la derecha, la respuesta de la API con detalles de problema: tipo <code>ont-no-aparecio</code>, título «La ONT no apareció en el puerto esperado», la orden <code>OS-77120</code>, la OLT y el puerto, el tiempo esperado y una sugerencia para el OSS. Abajo, adónde va cada parte: el código y el título al OSS y a la pantalla de atención; el texto crudo de la OLT, al registro de auditoría.</figcaption></figure></section>
+<section><h2>Las APIs abiertas de TM Forum, como referencia</h2><div class="prose"><p>Fibra Ejemplo podría inventar desde cero el formato de sus órdenes, y para un gestor pequeño está bien. Pero el sector ya tiene un modelo común: <b>TM Forum</b>, la asociación de la industria de telecomunicaciones que publica marcos de referencia para los sistemas del negocio, mantiene un catálogo de <b>APIs abiertas</b> (<i>Open APIs</i>) con especificaciones públicas. Dos de ellas tocan este capítulo:</p><ul><li><b>TMF641 Service Ordering</b> (órdenes de servicio): una orden (<code>serviceOrder</code>) con su identificador externo (<code>externalId</code>), una lista de ítems (<code>serviceOrderItem</code>), cada uno con una acción (<code>add</code>, <code>modify</code>, <code>delete</code> o <code>noChange</code>), y estados como <code>acknowledged</code>, <code>inProgress</code>, <code>completed</code>, <code>failed</code> o <code>partial</code>. Incluye un mecanismo de suscripción (<code>/hub</code>) para que el que pide reciba avisos cuando la orden cambia de estado.</li><li><b>TMF640 Activation and Configuration</b> (activación y configuración), más cerca de la red, pensada para pedir la activación de un servicio a un sistema que configura equipos.</li></ul><p>El gestor del curso no implementa TMF641 completo: sería mucho para lo que necesita. Pero toma sus ideas: órdenes con un identificador externo que viene del OSS, acciones con nombres claros, estados conocidos y avisos por suscripción. Si mañana Fibra Ejemplo compra un OSS que habla TMF641, la traducción es una capa delgada y no una reescritura. Cómo el OSS arma sus órdenes, con ítems y dependencias entre ellos, está en el curso <a href="https://aaramirez.github.io/oss/temario.html" target="_blank" rel="noopener">OSS</a>.</p></div></section>
+<section><h2>La mudanza paso a paso</h2><div class="prose"><p>La operación más delicada es la mudanza. Un año después de instalarse, Carmen se muda de Las Acacias al barrio Los Pinos, que atiende la <code>OLT-SUR-1</code> de la central Sur, también de la marca A. Su ONT, <code>EJMP0002D214</code>, viaja con ella: es la misma caja. La orden del OSS, la <code>OS-88210</code>, dice: «de <code>OLT-NORTE-1</code>, <code>0/5/3/5</code>, a <code>OLT-SUR-1</code>, puerto <code>0/2/4</code>, con el número <code>9</code> reservado en la caja <code>NAP-PIN-06</code>, mismo plan».</p><p>Para el gestor, una mudanza es un alta en una OLT y una baja en otra, con una condición: <b>Carmen nunca debe quedar sin registro en ninguna OLT por culpa del gestor, ni con dos registros activos para siempre</b>. Por eso el orden es el que el curso de OSS llama «activar primero y liberar después»:</p><ol class="steps"><li><span><b>Reservar</b> el número 9 del puerto <code>0/2/4</code> de la <code>OLT-SUR-1</code> en el inventario.</span></li><li><span><b>Autorizar</b> la serie <code>EJMP0002D214</code> en <code>0/2/4/9</code> de la <code>OLT-SUR-1</code>. La OLT acepta la serie aunque la ONT todavía no esté conectada: queda esperándola.</span></li><li><span><b>Esperar</b> a que la ONT aparezca en línea en la <code>OLT-SUR-1</code>, cuando la cuadrilla de la zona Sur termina la instalación. Puede tardar horas; la orden queda en «esperando la ONT».</span></li><li><span><b>Verificar</b> en destino: en línea, con potencia dentro del rango y el plan <code>hogar-500-voz</code>.</span></li><li><span><b>Dar de baja</b> en origen: borrar la ONT 5 del puerto <code>0/5/3</code> de la <code>OLT-NORTE-1</code>.</span></li><li><span><b>Liberar</b> el número 5 de <code>0/5/3</code> en el inventario y actualizar la ubicación de la ONT.</span></li><li><span><b>Avisar</b> al OSS: mudanza completada.</span></li></ol><p>Entre los pasos 2 y 5, la misma serie está autorizada en <b>dos OLT a la vez</b>. En cualquier otra orden eso es un error, el caso <code>serie-en-otra-olt</code> de la tabla; en una mudanza es justo lo esperado, y el gestor lo permite <b>solo</b> para la serie y las dos OLT de esa orden. Sin esa orden, una serie que aparece en una OLT nueva mientras sigue autorizada en otra es el caso raro del <a href="08-descubrimiento-y-autorizacion.html">capítulo 8</a>, y no se autoriza; con ella, la reconciliación del capítulo 11 sabe que el doble registro es temporal y no lo marca como deriva. Es un buen ejemplo de por qué la API ofrece operaciones del negocio y no comandos sueltos: con un «alta» y una «baja» separadas, el gestor no podría distinguir una mudanza de una ONT duplicada.</p></div><figure class="fig fig-flujo" id="12-diagrama-3"><div class="lienzo"><svg viewBox="0 0 980 580" style="min-width:780px" role="img" aria-label="La mudanza de Carmen. Participantes: el OSS, el gestor, la OLT-SUR-1 de destino y la OLT-NORTE-1 de origen. 1: el OSS manda la mudanza OS-88210 y 2 recibe 202. 3: el gestor reserva 0/2/4/9 y 4 autoriza la serie EJMP0002D214 en la OLT-SUR-1. 5: horas después la ONT aparece en línea en destino y 6 el gestor verifica potencia y plan. 7: recién entonces borra la ONT 5 de 0/5/3 en la OLT-NORTE-1 y 8 libera el número. 9: avisa al OSS. Una franja sombreada entre 4 y 7 marca el tiempo en que la serie está en las dos OLT.">
+  <defs>
+    <marker id="g12c-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="fl-muted"/></marker>
+    <marker id="g12c-fl-apl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-apl)"/></marker>
+    <marker id="g12c-fl-enl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-enl)"/></marker>
+    <marker id="g12c-fl-fis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" style="fill:var(--c-fis)"/></marker>
+  </defs>
+  <rect x="20" y="14" width="150" height="52" rx="10" class="d-sis"/><text x="95" y="37" text-anchor="middle" class="t t-b">OSS</text><text x="95" y="55" text-anchor="middle" class="t t-s t-mono">OS-88210</text>
+  <rect x="230" y="14" width="150" height="52" rx="10" class="c-apl"/><text x="305" y="37" text-anchor="middle" class="t t-b">Gestor</text><text x="305" y="55" text-anchor="middle" class="t t-s">API, cola, inventario</text>
+  <rect x="440" y="14" width="170" height="52" rx="10" class="c-enl"/><text x="525" y="37" text-anchor="middle" class="t t-b t-mono">OLT-SUR-1</text><text x="525" y="55" text-anchor="middle" class="t t-s">destino · Los Pinos</text>
+  <rect x="660" y="14" width="170" height="52" rx="10" class="c-fis"/><text x="745" y="37" text-anchor="middle" class="t t-b t-mono">OLT-NORTE-1</text><text x="745" y="55" text-anchor="middle" class="t t-s">origen · Las Acacias</text>
+  
+  <rect x="236" y="214" width="604" height="186" rx="6" class="d-inet" style="opacity:.45"/>
+  <text x="836" y="230" text-anchor="end" class="t t-xs t-b t-m">LA SERIE ESTÁ EN LAS DOS OLT</text>
+  <line x1="95" y1="66" x2="95" y2="550" class="vida"/>
+  <line x1="305" y1="66" x2="305" y2="550" class="vida"/>
+  <line x1="525" y1="66" x2="525" y2="550" class="vida"/>
+  <line x1="745" y1="66" x2="745" y2="550" class="vida"/>
+
+  <line x1="95" y1="100" x2="301" y2="100" class="ln s-apl" style="stroke-width:2.4" marker-end="url(#g12c-fl-apl)"/>
+  <text x="104" y="92" class="t t-s">① mudanza de Carmen</text>
+  <line x1="305" y1="124" x2="99" y2="124" class="ln s-apl ln-d" style="stroke-width:2" marker-end="url(#g12c-fl-apl)"/>
+  <text x="112" y="142" class="t t-s">② <tspan class="t-mono t-b">202</tspan> · T-000187</text>
+  <path d="M305 160 h40 v24 h-36" class="ln" style="stroke-width:1.6" marker-end="url(#g12c-fl)"/>
+  <text x="352" y="176" class="t t-s">③ reserva 0/2/4/9</text>
+  <line x1="305" y1="208" x2="521" y2="208" class="ln s-enl" style="stroke-width:2.4" marker-end="url(#g12c-fl-enl)"/>
+  <text x="314" y="200" class="t t-s">④ autoriza EJMP0002D214</text>
+
+  <text x="535" y="272" class="t t-s t-m">… horas: la cuadrilla</text>
+  <text x="535" y="288" class="t t-s t-m">instala en Los Pinos</text>
+  <line x1="525" y1="318" x2="309" y2="318" class="ln s-enl ln-d" style="stroke-width:2" marker-end="url(#g12c-fl-enl)"/>
+  <text x="330" y="312" class="t t-s">⑤ la ONT apareció</text>
+  <line x1="305" y1="350" x2="521" y2="350" class="ln s-enl" style="stroke-width:2" marker-end="url(#g12c-fl-enl)"/>
+  <text x="314" y="342" class="t t-s">⑥ verifica potencia y plan</text>
+  <line x1="305" y1="392" x2="741" y2="392" class="ln s-fis" style="stroke-width:2.4" marker-end="url(#g12c-fl-fis)"/>
+  <text x="540" y="384" class="t t-s">⑦ ont delete 0/5/3 5</text>
+  <path d="M305 430 h40 v24 h-36" class="ln" style="stroke-width:1.6" marker-end="url(#g12c-fl)"/>
+  <text x="352" y="446" class="t t-s">⑧ libera 0/5/3/5</text>
+  <line x1="305" y1="496" x2="99" y2="496" class="ln ln-d" style="stroke-width:2.2" marker-end="url(#g12c-fl)"/>
+  <text x="112" y="490" class="t t-s">⑨ aviso: mudanza completada</text>
+
+  <g class="t t-xs t-b">
+    <path d="M880 150v70" class="ln s-enl" style="stroke-width:3"/><text x="890" y="184" class="k-enl">ACTIVAR</text><text x="890" y="198" class="k-enl">EN DESTINO</text>
+    <path d="M880 300v60" class="ln s-enl" style="stroke-width:3"/><text x="890" y="334" class="k-enl">VERIFICAR</text>
+    <path d="M880 376v84" class="ln s-fis" style="stroke-width:3"/><text x="890" y="414" class="k-fis">LIBERAR</text><text x="890" y="428" class="k-fis">EN ORIGEN</text>
+    <path d="M880 482v30" class="ln" style="stroke-width:3"/><text x="890" y="502" class="t-m">AVISAR</text>
+  </g>
+  <text x="440" y="572" text-anchor="middle" class="t t-s t-m">Activar primero y liberar después: si destino falla, el origen no se tocó.</text>
+</svg></div><figcaption><b>La mudanza de Carmen.</b> Cuatro participantes: el OSS, el gestor, la <code>OLT-SUR-1</code> (destino) y la <code>OLT-NORTE-1</code> (origen). ① El OSS manda la mudanza <code>OS-88210</code> y ② recibe <code>202</code>. ③ El gestor reserva <code>0/2/4/9</code> y ④ autoriza la serie <code>EJMP0002D214</code> en la <code>OLT-SUR-1</code>. ⑤ Horas después, la ONT aparece en línea en destino y ⑥ el gestor verifica potencia y plan. ⑦ Recién entonces borra la ONT 5 de <code>0/5/3</code> en la <code>OLT-NORTE-1</code> y ⑧ libera el número. ⑨ Avisa al OSS. Una franja sombreada entre ④ y ⑦ marca el tiempo en que la serie está en las dos OLT. A la derecha, las fases: activar en destino, verificar, liberar en origen y avisar.</figcaption></figure><div class="prose"><p>¿Qué pasa si algo falla en el medio? Con tareas idempotentes y la orden guardada en el gestor, la respuesta es casi siempre «se reintenta desde donde quedó»:</p><ul><li>Si la conexión con la <code>OLT-SUR-1</code> se corta en el paso 2, el trabajo reintenta; la tarea lee antes de escribir y no duplica nada. El origen no se tocó: si la instalación nueva se cae, Carmen todavía tiene su registro en Las Acacias.</li><li>Si la ONT nunca aparece en destino (paso 3), la orden falla con <code>ont-no-aparecio</code> después del plazo, y el OSS decide: reagendar la visita o cancelar la mudanza. Cancelar es compensar el paso 2 (borrar la serie de la <code>OLT-SUR-1</code>) y el 1 (liberar la reserva), como en el capítulo 10.</li><li>Si se corta entre el paso 5 y el 6, la reconciliación del capítulo 11 lo vería como un número ocupado en el inventario que sobra; pero antes lo arregla el propio reintento, que encuentra la ONT ya borrada en origen y sigue con la liberación.</li></ul><p>El laboratorio pone la mudanza a prueba.</p></div><div class="lab" id="12-lab-2"><div class="lab-title"><span class="tag">Laboratorio</span><h3>Mudanza con falla</h3></div><p class="hint">Muda a Carmen de la <code>OLT-NORTE-1</code> a la <code>OLT-SUR-1</code> paso a paso. Corta la conexión con la OLT de destino en el paso que elijas y mira en qué estado queda: en qué OLT está registrada su ONT, qué dice el inventario y si Carmen podría navegar. Después reintenta la orden y mira cómo se recupera. Prueba también el orden inverso, liberar primero, y compara.</p><style>
+[id="12-lab-2"] .g12b-fila{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font:500 .86rem var(--f-display)}
+[id="12-lab-2"] .g12b-pasos{display:grid;gap:5px;counter-reset:p}
+[id="12-lab-2"] .g12b-p{display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:8px;align-items:center;font:500 .84rem var(--f-display);border:1px solid var(--line);border-radius:7px;padding:5px 9px;background:var(--paper)}
+[id="12-lab-2"] .g12b-p .n{font:700 .8rem var(--f-mono);color:var(--muted)}
+[id="12-lab-2"] .g12b-p .e{font:600 .72rem var(--f-display);padding:2px 7px;border-radius:5px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+[id="12-lab-2"] .g12b-p .e.h{background:var(--good-soft);color:var(--good);border-color:var(--good)}
+[id="12-lab-2"] .g12b-p .e.f{background:var(--warm-soft);color:var(--warm);border-color:var(--warm)}
+[id="12-lab-2"] .g12b-p.ahora{border-color:var(--accent)}
+[id="12-lab-2"] .g12b-est{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:8px}
+[id="12-lab-2"] .g12b-c{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--paper);font:500 .8rem var(--f-display);min-width:0}
+[id="12-lab-2"] .g12b-c b{display:block;font-size:.74rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+[id="12-lab-2"] .g12b-c code{font-size:.74rem;overflow-wrap:anywhere}
+[id="12-lab-2"] .g12b-c.si{border-color:var(--good)}
+[id="12-lab-2"] .g12b-c.no{border-color:var(--warm)}
+</style>
+<div class="g12b-fila">
+  <span class="btns" role="group" aria-label="Orden de la mudanza">
+    <button type="button" id="g12b-act" aria-pressed="true">Activar primero</button>
+    <button type="button" id="g12b-lib" aria-pressed="false">Liberar primero</button>
+  </span>
+  <label>Cortar la conexión con la OLT-SUR-1 en <select id="g12b-corte" aria-label="Paso en que se corta la conexión con la OLT de destino"><option value="0">ningún paso</option></select></label>
+</div>
+<div class="btns"><button type="button" class="primary" id="g12b-sig">Siguiente paso</button><button type="button" id="g12b-reint">Reintentar la orden</button><button type="button" id="g12b-rei">Empezar de nuevo</button></div>
+<div class="g12b-pasos" id="g12b-pasos"></div>
+<div class="g12b-est" id="g12b-est"></div>
+<div class="readout texto" id="g12b-out" aria-live="polite"></div>
+<p class="hint">La ONT <code>EJMP0002D214</code> viaja con Carmen: deja de tener luz en Las Acacias cuando la desconecta, y vuelve a tenerla en Los Pinos cuando la cuadrilla la instala.</p></div><div class="caso"><b>Un caso real</b><p>Un operador FTTH de la región integró su OSS con el sistema de las OLT mediante una API que respondía recién cuando el alta terminaba. Con la ONT ya conectada tardaba unos segundos y nadie lo notó. Cuando empezaron a mandar las órdenes antes de que llegara el técnico, las llamadas quedaban abiertas minutos, se cortaban por tiempo y el OSS las reenviaba: algunas ONT terminaron con dos trabajos de alta en paralelo y números distintos en cada intento. La corrección fue la de este capítulo: responder enseguida con un número de seguimiento, avisar al terminar y exigir una clave de idempotencia derivada del número de orden.</p></div><div class="ml"><b>En la práctica</b><p>Antes de escribir la API, conviene escribir con el equipo del OSS la tabla de operaciones, la de estados y la de errores, con un ejemplo real de cada una, como las de este capítulo. Es un documento de dos páginas que evita semanas de idas y vueltas: lo que el OSS espera de un «cambio de plan» rara vez es lo que el gestor entiende al principio, y la diferencia aparece en la tabla, no en el código.</p></div><div class="prose"><p>La idea que queda: <b>el negocio pide resultados, no comandos: la API acepta la orden, la sigue y avisa, y repetirla nunca duplica nada.</b></p></div><div class="quiz"><h3>Pruébate</h3><details><summary>¿Por qué la API responde <code>202</code> y no espera a que el alta termine?</summary><p>Porque un alta puede tardar desde segundos hasta horas, si la ONT todavía no se conectó. La API acepta, guarda, encola y devuelve un número de seguimiento enseguida; el resultado llega por un aviso o se consulta después.</p></details><details><summary>¿Qué hace el gestor si recibe dos veces la misma orden con la misma clave de idempotencia?</summary><p>Devuelve la misma respuesta que la primera vez, con el mismo número de seguimiento, sin encolar otro trabajo.</p></details><details><summary>¿Y si llega la misma clave con otro contenido?</summary><p>La rechaza con un <code>422</code>: el que pide reutilizó una clave para otra orden.</p></details><details><summary>¿En qué se complementan la clave de idempotencia y la tarea idempotente?</summary><p>La clave evita que una orden repetida genere dos trabajos; la tarea idempotente evita que un trabajo repetido deje la OLT distinta.</p></details><details><summary>¿Por qué el gestor no devuelve el texto de la consola cuando algo falla?</summary><p>Porque cambia con cada marca y firmware y el negocio no sabe qué hacer con él. La API devuelve un código estable del gestor y una explicación en palabras del negocio; el texto crudo va al registro de auditoría.</p></details><details><summary>En la mudanza de Carmen, ¿por qué se autoriza primero en la <code>OLT-SUR-1</code> y se borra después en la <code>OLT-NORTE-1</code>?</summary><p>Para que, si la instalación nueva falla, Carmen no quede sin registro en ninguna OLT por culpa del gestor. La baja en origen se hace recién cuando la ONT está en línea y verificada en destino.</p></details></div><div class="investiga"><h3>Para investigar</h3><p class="hint">Estas preguntas no se responden en el capítulo: búscalas por tu cuenta.</p><ol><li>¿Qué es OpenAPI y cómo se usa para generar la documentación y los clientes de una API?<small>Pista: busca «OpenAPI Specification».</small></li><li>¿Cómo puede el que recibe un aviso (<i>webhook</i>) comprobar que de verdad lo mandó el gestor y no un tercero?<small>Pista: busca «firma HMAC de webhooks».</small></li><li>¿Qué significa el código HTTP <code>429 Too Many Requests</code> y cómo podría usarlo el gestor para pedirle al OSS que baje el ritmo?<small>Pista: busca «<a href="https://www.rfc-editor.org/rfc/rfc6585" target="_blank" rel="noopener">RFC 6585</a> 429 Retry-After».</small></li><li>¿Qué es TM Forum y qué es su Open Digital Architecture (ODA)?<small>Pista: busca «TM Forum Open Digital Architecture».</small></li><li>¿Qué es un UUID y por qué muchas APIs lo usan como clave de idempotencia cuando no hay un número de orden natural?<small>Pista: busca «UUID <a href="https://www.rfc-editor.org/rfc/rfc9562" target="_blank" rel="noopener">RFC 9562</a>».</small></li></ol></div><div class="vids"><span>Para saber más</span><a class="vid" href="https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/" target="_blank" rel="noopener">Borrador del IETF: la cabecera HTTP Idempotency-Key (inglés) <small>norma</small></a><a class="vid" href="https://www.rfc-editor.org/rfc/rfc9457" target="_blank" rel="noopener">RFC 9457: Problem Details for HTTP APIs (inglés) <small>norma</small></a><a class="vid" href="https://github.com/tmforum-apis/TMF641_ServiceOrder" target="_blank" rel="noopener">TMF641 Service Ordering, especificación pública de TM Forum en GitHub (inglés) <small>referencia</small></a><a class="vid" href="https://fastapi.tiangolo.com/" target="_blank" rel="noopener">Documentación de FastAPI (inglés) <small>herramienta</small></a><a class="vid" href="https://aaramirez.github.io/telco/38-el-orquestador.html" target="_blank" rel="noopener">El orquestador, capítulo 38 de Cómo funciona un telco <small>lectura</small></a></div></section>
+<label class="got"><input type="checkbox" id="got"> Lo tengo claro</label>
+<nav class="pager" id="pager" aria-label="Capítulo anterior y siguiente"></nav>
+</main>
+</div>
+<footer><span>Generado, editado y curado por <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">Alexander A. Ramírez M.</a></span><span>El contenido se comparte bajo la licencia <a href="https://creativecommons.org/licenses/by-sa/4.0/deed.es" target="_blank" rel="noopener">CC BY-SA 4.0, Atribución/Reconocimiento-CompartirIgual 4.0 Internacional</a>.</span><span>© 2002–<span data-anio>2026</span> Alexander A. Ramírez M. · <a href="https://www.linkedin.com/in/alexander-ramirez-morales/" target="_blank" rel="noopener">LinkedIn</a> · <a href="https://github.com/aaramirez" target="_blank" rel="noopener">GitHub</a></span><script>document.querySelectorAll('[data-anio]').forEach(function (e) { e.textContent = new Date().getFullYear(); });</script></footer>
+</div>
+<script src="assets/lab.js"></script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const OPS={
+    alta:{clave:'OS-90011-alta',cuerpo:{tipo:'alta',orden:'OS-90011',serie:'EJMP0003A0F1',olt:'OLT-NORTE-1',puerto:'0/5/3',plan:'hogar-500'},pasos:['aceptada','esperando la ONT','autorizando','verificando'],fin:'completada · ONT 9'},
+    plan:{clave:'OS-80455-cambio',cuerpo:{tipo:'cambio-de-plan',orden:'OS-80455',posicion:'OLT-NORTE-1 0/5/3/1',plan:'hogar-500'},pasos:['aceptada','aplicando el plan','verificando'],fin:'completada · hogar-500'},
+    baja:{clave:'OS-90020-baja',cuerpo:{tipo:'baja',orden:'OS-90020',posicion:'OLT-NORTE-1 0/5/3/28'},pasos:['aceptada','borrando la ONT','liberando el número'],fin:'completada · 0/5/3/28 libre'},
+    mudanza:{clave:'OS-88210-mudanza',cuerpo:{tipo:'mudanza',orden:'OS-88210',serie:'EJMP0002D214',desde:'OLT-NORTE-1 0/5/3/5',hacia:'OLT-SUR-1 0/2/4/9',plan:'hogar-500-voz'},pasos:['aceptada','autorizando en destino','esperando la ONT en destino','verificando','borrando en origen'],fin:'completada · Carmen en 0/2/4/9'}
+  };
+  let n=123, vistas={}, ordenes=[], log=[], cola=0;
+  const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  function L(c,t){log.push('<span class="'+c+'">'+esc(t)+'</span>');$('#g12a-log').innerHTML=log.slice(-40).join('\n');$('#g12a-log').scrollTop=1e6;}
+  function huella(o){return JSON.stringify(o);}
+  function enviar(cuerpo,clave){
+    L('q','POST /ordenes'+(clave?'\nIdempotency-Key: '+clave:'')+'\n'+JSON.stringify(cuerpo));
+    if(!clave){L('er','← 400 Bad Request\n{"title":"Falta la cabecera Idempotency-Key"}\n');resumen('Sin clave, el gestor no puede reconocer un reintento: la rechaza en lugar de arriesgarse a duplicar.');return;}
+    const v=vistas[clave];
+    if(v){
+      if(v.h!==huella(cuerpo)){L('er','← 422 Unprocessable Content\n{"title":"Esa clave ya se usó con otra orden"}\n');resumen('Misma clave con otro contenido: es un error del que pide. No se encola nada.');return;}
+      const o=ordenes.find(x=>x.id===v.id);
+      if(o&&o.paso===0&&o.recien){L('er','← 409 Conflict\n{"title":"La primera copia todavía se está procesando"}\n');resumen('Dos copias casi a la vez: la segunda recibe 409 y reintenta en un momento.');return;}
+      L('ok','← 202 Accepted (la misma respuesta)\nLocation: /ordenes/'+v.id+'\n{"seguimiento":"'+v.id+'","estado":"'+(o?o.estado:'aceptada')+'"}\n');
+      resumen('Reintento reconocido: mismo número de seguimiento, ningún trabajo nuevo en la cola. Trabajos encolados en total: '+cola+'.');return;
+    }
+    const id='T-'+String(n++).padStart(6,'0');
+    vistas[clave]={h:huella(cuerpo),id};cola++;
+    const op=OPS[cuerpo.tipo==='cambio-de-plan'?'plan':cuerpo.tipo]||OPS.alta;
+    const o={id,clave,orden:cuerpo.orden,tipo:cuerpo.tipo,pasos:op.pasos,fin:op.fin,paso:0,estado:op.pasos[0],recien:true};
+    ordenes.unshift(o);
+    L('ok','← 202 Accepted\nLocation: /ordenes/'+id+'\n{"seguimiento":"'+id+'","estado":"aceptada"}\n');
+    resumen('Orden nueva: '+id+'. La respuesta llegó enseguida; el trabajo sigue en la cola. Trabajos encolados en total: '+cola+'.');
+    setTimeout(()=>{o.recien=false;},400);
+    pintar();
+  }
+  function resumen(t){$('#g12a-out').innerHTML='<span>'+esc(t)+'</span>';}
+  function pintar(){
+    $('#g12a-ord').innerHTML=ordenes.length?ordenes.map(o=>{const tot=o.pasos.length,p=Math.min(o.paso,tot);const fin=o.estado.startsWith('completada');
+      return '<div class="g12a-o"><b>'+o.id+' · '+o.tipo+'</b><span>'+esc(o.orden)+'</span><small>'+esc(o.estado)+'</small><span class="bar"><i class="'+(fin?'fin':'')+'" style="width:'+(fin?100:p/tot*100)+'%"></i></span></div>';}).join(''):'<small>Todavía no hay órdenes.</small>';
+  }
+  setInterval(()=>{let cambio=false;ordenes.forEach(o=>{if(o.estado.startsWith('completada'))return;o.paso++;cambio=true;
+    if(o.paso>=o.pasos.length){o.estado=o.fin;L('av','→ aviso al OSS: POST https://oss.ejemplo.com/avisos\n{"seguimiento":"'+o.id+'","estado":"'+o.fin+'"}\n');}
+    else o.estado=o.pasos[o.paso];});if(cambio)pintar();},1500);
+  function actual(){return OPS[$('#g12a-op').value];}
+  $('#g12a-op').addEventListener('change',()=>{$('#g12a-key').value=actual().clave;});
+  $('#g12a-env').addEventListener('click',()=>enviar(actual().cuerpo,$('#g12a-key').value.trim()));
+  $('#g12a-rep').addEventListener('click',()=>enviar(actual().cuerpo,$('#g12a-key').value.trim()));
+  $('#g12a-otro').addEventListener('click',()=>{const c=Object.assign({},actual().cuerpo);c.plan=c.plan==='hogar-200'?'hogar-500':'hogar-200';if(c.tipo==='baja')c.posicion='OLT-NORTE-1 0/5/3/27';enviar(c,$('#g12a-key').value.trim());});
+  $('#g12a-sin').addEventListener('click',()=>enviar(actual().cuerpo,''));
+  $('#g12a-key').value=actual().clave;
+  L('q','(Elige una operación y pulsa «Enviar».)');pintar();
+})();
+</script>
+<script>
+(function(){
+  const {$}=window.Lab;
+  const ACT=[
+    {id:'res',t:'Reservar 0/2/4/9 en el inventario',sur:false},
+    {id:'aut',t:'Autorizar la serie en OLT-SUR-1 0/2/4/9',sur:true},
+    {id:'esp',t:'Esperar que la ONT aparezca en Los Pinos',sur:true},
+    {id:'ver',t:'Verificar potencia y plan en destino',sur:true},
+    {id:'del',t:'Borrar la ONT 5 de OLT-NORTE-1 0/5/3',sur:false},
+    {id:'libn',t:'Liberar 0/5/3/5 en el inventario',sur:false},
+    {id:'avi',t:'Avisar al OSS: mudanza completada',sur:false}
+  ];
+  const LIB=[ACT[4],ACT[5],ACT[0],ACT[1],ACT[2],ACT[3],ACT[6]];
+  let modo='act', st;
+  function pasos(){return modo==='act'?ACT:LIB;}
+  function llenar(){const s=$('#g12b-corte');const v=s.value;s.innerHTML='<option value="0">ningún paso</option>'+pasos().map((p,i)=>p.sur?'<option value="'+(i+1)+'">paso '+(i+1)+' · '+p.t+'</option>':'').join('');s.value=[...s.options].some(o=>o.value===v)?v:'0';}
+  function reiniciar(){st={i:0,hecho:pasos().map(()=>false),fallo:null,cortado:false};render();}
+  function mundo(){
+    const h={};pasos().forEach((p,i)=>h[p.id]=st.hecho[i]);
+    const enNorte=!h.del, enSur=h.aut;
+    const fisica=h.esp?'sur':'viaje';
+    let navega=fisica==='sur'&&enSur;
+    return {h,enNorte,enSur,navega};
+  }
+  function siguiente(){
+    if(st.i>=pasos().length||st.fallo!==null)return;
+    const corte=+$('#g12b-corte').value;
+    if(!st.cortado&&corte===st.i+1){st.fallo=st.i;st.cortado=true;render();return;}
+    st.hecho[st.i]=true;st.i++;render();
+  }
+  function reintentar(){
+    if(st.fallo===null)return;
+    st.fallo=null; // la tarea idempotente lee y sigue desde donde quedó
+    render('La orden se reintenta: cada tarea lee antes de escribir, ve lo que ya está hecho y sigue desde el paso '+(st.i+1)+'.');
+  }
+  function render(extra){
+    const P=pasos();
+    $('#g12b-pasos').innerHTML=P.map((p,i)=>{const e=st.hecho[i]?['h','hecho']:st.fallo===i?['f','se cortó']:['','pendiente'];
+      return '<div class="g12b-p'+(i===st.i&&st.fallo===null&&i<P.length?' ahora':'')+'"><span class="n">'+(i+1)+'</span><span>'+p.t+'</span><span class="e '+e[0]+'">'+e[1]+'</span></div>';}).join('');
+    const m=mundo();
+    const dos=m.enNorte&&m.enSur, ninguna=!m.enNorte&&!m.enSur;
+    $('#g12b-est').innerHTML=
+      '<div class="g12b-c '+(m.enNorte?'si':'')+'"><b>OLT-NORTE-1 (origen)</b>'+(m.enNorte?'<code>0/5/3/5 EJMP0002D214</code> registrada':'sin registro de Carmen')+'</div>'+
+      '<div class="g12b-c '+(m.enSur?'si':'')+'"><b>OLT-SUR-1 (destino)</b>'+(m.enSur?'<code>0/2/4/9 EJMP0002D214</code> autorizada'+(m.h.esp?', en línea':', esperándola'):'sin registro de Carmen')+'</div>'+
+      '<div class="g12b-c '+(ninguna?'no':'')+'"><b>Inventario</b>'+(m.h.res?'0/2/4/9 reservado. ':'')+(m.h.libn?'0/5/3/5 libre.':'0/5/3/5 ocupado.')+'</div>'+
+      '<div class="g12b-c '+(m.navega?'si':'no')+'"><b>Carmen</b>'+(m.navega?'navega en Los Pinos':m.h.esp?'ONT en línea, sin autorizar':'la ONT viaja o espera la instalación')+'</div>';
+    let t='';
+    if(st.fallo!==null)t+='<span class="warn">Se cortó la conexión con la OLT-SUR-1 en el paso '+(st.fallo+1)+'. La orden queda «en curso, reintentando».</span>'+(m.enNorte?'<span>El origen no se tocó: si la instalación nueva se cae, el registro de Carmen en Las Acacias sigue ahí.</span>':'<span class="warn">El origen ya se borró: Carmen no tiene registro en ninguna OLT hasta que el destino funcione.</span>');
+    else if(st.i>=P.length)t+='<span class="ok">Mudanza completada: Carmen navega en Los Pinos, la OLT-NORTE-1 ya no la tiene y el número 5 de 0/5/3 está libre.</span>';
+    if(dos&&st.i<P.length)t+='<span>La serie está en las dos OLT a la vez: esperado en una mudanza, y solo para esta orden.</span>';
+    if(ninguna&&st.i<P.length&&modo==='lib')t+='<span class="warn">Liberar primero: Carmen no está registrada en ninguna OLT. Si la instalación se atrasa, el corte se alarga.</span>';
+    if(extra)t+='<span>'+extra+'</span>';
+    $('#g12b-out').innerHTML=t||'<span>Avanza paso a paso.</span>';
+  }
+  function m(v){modo=v;$('#g12b-act').setAttribute('aria-pressed',v==='act');$('#g12b-lib').setAttribute('aria-pressed',v==='lib');llenar();reiniciar();}
+  $('#g12b-act').addEventListener('click',()=>m('act'));
+  $('#g12b-lib').addEventListener('click',()=>m('lib'));
+  $('#g12b-sig').addEventListener('click',siguiente);
+  $('#g12b-reint').addEventListener('click',reintentar);
+  $('#g12b-rei').addEventListener('click',reiniciar);
+  $('#g12b-corte').addEventListener('change',reiniciar);
+  llenar();$('#g12b-corte').value='2';reiniciar();
+})();
+</script>
+</body>
+</html>
