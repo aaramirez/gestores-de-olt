@@ -6,7 +6,8 @@ Por omisión levanta las OLT dentro del mismo proceso, en puertos libres:
     B-21.4  marca B (OLT-NORTE-3)
 
 Si existen las variables OLT_A52, OLT_A53 y OLT_B (host:puerto_ssh:puerto_rest),
-usa esas OLT en lugar de levantarlas (así corre en Docker Compose, capítulo 16).
+usa esas OLT en lugar de levantarlas (así las usa soluciones/cap16/bateria_completa.py,
+que las arranca en procesos aparte, capítulo 16).
 
 Opciones:
     --driver-b soluciones.cap06.marca_b    prueba otro driver para la marca B

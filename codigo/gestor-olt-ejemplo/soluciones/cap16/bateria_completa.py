@@ -1,9 +1,9 @@
-"""Solución del capítulo 16 para quien no tiene Docker: las tres OLT y la batería, en procesos.
+"""Solución del capítulo 16: las tres OLT simuladas en procesos aparte y la batería completa.
 
-    python soluciones/cap16/bateria_sin_docker.py
+    python soluciones/cap16/bateria_completa.py
 
-Hace lo mismo que el docker-compose.yml: levanta OLT-NORTE-1 con A-5.2, la misma
-OLT con A-5.3 y OLT-NORTE-3 (marca B) como procesos aparte, apunta las pruebas a
+Levanta OLT-NORTE-1 con A-5.2, la misma OLT con A-5.3 y OLT-NORTE-3 (marca B)
+como procesos aparte, como estarían en producción, apunta las pruebas a
 ellas con las variables OLT_A52, OLT_A53 y OLT_B, y corre la batería completa
 (python -m pytest tests -q) tres veces:
 

@@ -23,7 +23,7 @@ def main() -> None:
     p.add_argument("--marca", choices=["A", "B"], required=True)
     p.add_argument("--nombre", required=True, help="por ejemplo OLT-NORTE-1")
     p.add_argument("--firmware", help="A-5.2, A-5.3, B-21.4 ... (por omisión, A-5.2 o B-21.4)")
-    p.add_argument("--host", default="127.0.0.1", help="dirección donde escuchar (0.0.0.0 en Docker)")
+    p.add_argument("--host", default="127.0.0.1", help="dirección donde escuchar (0.0.0.0 para recibir desde otra máquina)")
     p.add_argument("--ssh", type=int, default=0, help="puerto de la consola SSH")
     p.add_argument("--snmp", type=int, default=0, help="puerto UDP del agente SNMP")
     p.add_argument("--netconf", type=int, default=0, help="puerto de NETCONF (SSH)")

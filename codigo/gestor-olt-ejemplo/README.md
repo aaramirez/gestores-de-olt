@@ -34,8 +34,6 @@ gestor-olt-ejemplo/
   tests/test_unidades.py  pruebas sin OLT (plantillas contra sesiones grabadas, cola, comparación)
   tests/grabaciones/      salidas de consola grabadas de cada firmware
   soluciones/             la solución de cada práctica: cap02, cap03, cap04, cap05, cap06, cap08, cap10, cap11, cap12, cap14, cap16
-  Dockerfile
-  docker-compose.yml      gestor, base de datos (volumen) y tres OLT simuladas (capítulo 16)
 ```
 
 ## Instalación
@@ -87,7 +85,7 @@ Cuando está lista, cada una escribe una línea como `[OLT-NORTE-1] marca A, fir
 
 Los *traps* van al puerto **1620** y no al 1162: el 1162 es el SNMP de OLT-NORTE-3. Se cambia con `--traps host:puerto` (o `--traps no`).
 
-Otras opciones: `--max-sesiones 5` (sesiones de consola y NETCONF a la vez), `--latencia 0.05` (segundos por respuesta; la OLT responde más lento cuantas más sesiones tiene), `--host 0.0.0.0` (para Docker). Un puerto en 0 deja esa puerta cerrada.
+Otras opciones: `--max-sesiones 5` (sesiones de consola y NETCONF a la vez), `--latencia 0.05` (segundos por respuesta; la OLT responde más lento cuantas más sesiones tiene), `--host 0.0.0.0` (para recibir conexiones desde otra máquina). Un puerto en 0 deja esa puerta cerrada.
 
 ### Probarla a mano
 
@@ -370,19 +368,15 @@ O con el gestor: `python -m gestor init --borrar --flota 10` y `python -m gestor
 
 ### Capítulo 16. Escala y operación
 
-**Práctica:** levantar con Docker Compose el gestor, su base de datos y tres OLT simuladas, y correr la batería completa.
+**Práctica:** levantar tres OLT simuladas, cada una en su propio proceso, y correr la batería completa contra ellas. Solo hace falta Python y el entorno del proyecto.
 
 ```
-docker compose up -d --build
-docker compose run --rm gestor python -m pytest tests -q
-docker compose run --rm gestor python -m pytest tests -q --driver-b soluciones.cap06.marca_b
-docker compose run --rm gestor python -m pytest tests -q --driver-b soluciones.cap06.marca_b --driver-a soluciones.cap16.driver_a_viejo
-docker compose down
+python soluciones/cap16/bateria_completa.py
 ```
 
-Servicios: `olt-norte-1` (A-5.2), `olt-norte-1-a53` (la misma OLT con A-5.3), `olt-norte-3` (marca B), `gestor` (la API en http://127.0.0.1:8000) y `trabajador`. La base de datos es SQLite en el volumen `datos`, compartido por `gestor` y `trabajador`. Las pruebas encuentran las OLT por las variables `OLT_A52`, `OLT_A53` y `OLT_B` (`host:puerto_ssh:puerto_rest`).
+El script arranca `OLT-NORTE-1` con A-5.2 (SSH 2241, REST 8141), la misma OLT con A-5.3 (2243, 8143) y `OLT-NORTE-3` con B-21.4 (2242, 8142), espera a que contesten y les pasa a las pruebas las variables `OLT_A52`, `OLT_A53` y `OLT_B` (`host:puerto_ssh:puerto_rest`). Corre la batería tres veces: con el esqueleto, con la solución del *driver* B (`--driver-b soluciones.cap06.marca_b`) y con un *driver* A viejo (`--driver-a soluciones.cap16.driver_a_viejo`). Al terminar apaga las tres OLT. La base de datos del gestor es SQLite, un archivo: no necesita un servidor aparte.
 
-Sin Docker, lo mismo con procesos: `python soluciones/cap16/bateria_sin_docker.py`.
+Cada corrida también se puede hacer a mano: sin las variables, `python -m pytest tests -q --driver-b soluciones.cap06.marca_b` levanta las OLT dentro del mismo proceso de las pruebas.
 
 **Qué observar:** con el *driver* A que no conoce A-5.3 (`soluciones/cap16/driver_a_viejo.py`) fallan, solo contra A-5.3, las pruebas que leen `display ont info`: `test_listar_ont`, `test_listar_ont_trae_todo_el_puerto`, `test_autorizar`, `test_aplicar_plan` y `test_cambiar_descripcion`. `test_borrar` pasa por error (la ONT «no aparece» porque el *driver* no reconoce ninguna fila).
 
@@ -395,5 +389,5 @@ Sin Docker, lo mismo con procesos: `python soluciones/cap16/bateria_sin_docker.p
 - La línea de comandos suma `cambio-plan`, `baja`, `cola`, `onts`, `init --flota/--borrar`, `colectar --grupo/--concurrencia` y la opción `-v`.
 - `requirements.txt` suma `paramiko` y `pyyaml`, y fija `scrapli==2025.1.30`.
 - Los planes incluyen `hogar-1000.yaml`.
-- La «base de datos» del Compose es un volumen con SQLite, no un servidor aparte. Hay una cuarta OLT de laboratorio en Compose (`olt-norte-1-a53`) y un servicio `trabajador`.
+- La práctica del capítulo 16 corre solo con Python: `soluciones/cap16/bateria_completa.py` levanta las OLT en procesos aparte, con una OLT de laboratorio más (`OLT-NORTE-1` con A-5.3). La base de datos es SQLite, no un servidor aparte.
 - Comandos de consola que el contrato no nombraba: `screen-length 0` y `ont modify` (marca A), `terminal length 0`, `configure` y `onu modify` (marca B), `help` en las dos.

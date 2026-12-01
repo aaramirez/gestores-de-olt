@@ -121,7 +121,7 @@ class OLTEnHilo:
 
 
 def esperar_rest(host: str, puerto: int, segundos: float = 15) -> None:
-    """Espera a que una OLT (por ejemplo, en Docker) conteste en su REST."""
+    """Espera a que una OLT (por ejemplo, en otro proceso) conteste en su REST."""
     fin = time.time() + segundos
     while True:
         try:

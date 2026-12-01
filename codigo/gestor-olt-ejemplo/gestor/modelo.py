@@ -137,7 +137,7 @@ def transaccion(con: sqlite3.Connection):
 
 # --------------------------------------------------------------------- carga
 def _host(nombre: str, por_omision: str = "127.0.0.1") -> str:
-    """En Docker cada OLT tiene su nombre de host: OLT_NORTE_1_HOST=olt-norte-1."""
+    """Si una OLT corre en otra máquina, su dirección va en una variable: OLT_NORTE_1_HOST=192.0.2.10."""
     return os.environ.get(nombre.replace("-", "_") + "_HOST", por_omision)
 
 

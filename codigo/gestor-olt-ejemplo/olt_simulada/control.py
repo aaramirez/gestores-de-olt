@@ -11,7 +11,7 @@
     python -m olt_simulada.control --olt 8081 reiniciar
 
 --olt es el puerto REST de la OLT (8081 para OLT-NORTE-1, 8082 para OLT-NORTE-3)
-o host:puerto si la OLT está en otra máquina o en Docker.
+o host:puerto si la OLT está en otra máquina.
 """
 from __future__ import annotations
 
