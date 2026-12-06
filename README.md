@@ -4,7 +4,7 @@ Cómo se diseña y se construye el software que administra muchas OLT de varias 
 
 **Ver en línea:** https://aaramirez.github.io/gestores-de-olt/
 
-Este repositorio solo tiene el sitio generado. El curso está en preparación: la tabla de contenido ya está publicada para revisión.
+Este repositorio solo tiene el sitio generado. Curso completo: 16 capítulos con laboratorios interactivos, diagramas, prácticas y el proyecto de ejemplo `gestor-olt-ejemplo.zip`.
 
 | # | Capítulo |
 |---|---|
