@@ -1,0 +1,42 @@
+# Gestores de OLT: el software que administra la red de fibra
+
+> Cómo se diseña y se construye el software que administra muchas OLT de varias marcas: la arquitectura, las formas de hablar con cada equipo (consola, SNMP, NETCONF/YANG y APIs), los traductores por marca, el modelo de datos, el autodescubrimiento de ONT, las plantillas de planes, las tareas idempotentes, la reconciliación, la API hacia los demás sistemas, la seguridad, la escala y las pruebas, con Python.
+
+Curso visual e interactivo de Alexander A. Ramírez M., con licencia CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/deed.es). Sitio: https://aaramirez.github.io/gestores-de-olt/
+
+Cada página tiene su versión en Markdown (el mismo nombre con .md). El curso entero en un solo archivo: https://aaramirez.github.io/gestores-de-olt/curso-completo.md
+
+## Tabla de contenido
+
+- [Tabla de contenido](https://aaramirez.github.io/gestores-de-olt/temario.md)
+
+## Parte 1 · El mapa
+
+- [01. Qué es un gestor de OLT](https://aaramirez.github.io/gestores-de-olt/01-que-es-un-gestor-de-olt.md)
+- [02. Arquitectura](https://aaramirez.github.io/gestores-de-olt/02-arquitectura.md)
+
+## Parte 2 · Hablar con la OLT
+
+- [03. Consola y screen scraping](https://aaramirez.github.io/gestores-de-olt/03-consola-y-screen-scraping.md)
+- [04. SNMP](https://aaramirez.github.io/gestores-de-olt/04-snmp.md)
+- [05. NETCONF, YANG y APIs](https://aaramirez.github.io/gestores-de-olt/05-netconf-yang-y-apis.md)
+- [06. El driver por marca](https://aaramirez.github.io/gestores-de-olt/06-el-driver-por-marca.md)
+
+## Parte 3 · El modelo y el trabajo
+
+- [07. El modelo de datos](https://aaramirez.github.io/gestores-de-olt/07-modelo-de-datos.md)
+- [08. Descubrir y autorizar ONT](https://aaramirez.github.io/gestores-de-olt/08-descubrimiento-y-autorizacion.md)
+- [09. Plantillas de planes](https://aaramirez.github.io/gestores-de-olt/09-plantillas-de-planes.md)
+- [10. Tareas idempotentes](https://aaramirez.github.io/gestores-de-olt/10-tareas-idempotentes.md)
+- [11. Reconciliación y deriva](https://aaramirez.github.io/gestores-de-olt/11-reconciliacion-y-deriva.md)
+
+## Parte 4 · El gestor y los demás sistemas
+
+- [12. La API del gestor](https://aaramirez.github.io/gestores-de-olt/12-la-api-del-gestor.md)
+- [13. ACS, RADIUS y BNG](https://aaramirez.github.io/gestores-de-olt/13-acs-radius-y-bng.md)
+
+## Parte 5 · A escala y en producción
+
+- [14. Colectar sin saturar](https://aaramirez.github.io/gestores-de-olt/14-colectar-sin-saturar.md)
+- [15. Seguridad](https://aaramirez.github.io/gestores-de-olt/15-seguridad.md)
+- [16. Escala y operación](https://aaramirez.github.io/gestores-de-olt/16-escala-y-operacion.md)
